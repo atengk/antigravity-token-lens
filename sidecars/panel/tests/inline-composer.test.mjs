@@ -86,32 +86,32 @@ test('extractCascadeId 与 extractComposerModel 正确解析路由/DOM 并清洗
   assert.equal(helpers.cleanModelText('  Gemini 4 Hydrogen (XHigh) ▾ '), 'Gemini 4 Hydrogen (XHigh)');
 });
 
-test('computeCollapseFlags 严格按“上下文 > 配额 > 速率 > 缓存”优先级渐进折叠', () => {
+test('computeCollapseFlags 严格按“上下文 > 配额 > 会话/今日用量 > 速率”优先级渐进折叠', () => {
   const helpers = loadInlineHelpers();
-  const allOn = { showRate: true, showCache: true, showContext: true, showQuota: true };
+  const allOn = { showRate: true, showUsage: true, showContext: true, showQuota: true };
 
   // 宽屏全部显示
   assert.deepEqual({ ...helpers.computeCollapseFlags(640, allOn) }, {
     rate: true,
-    cache: true,
+    usage: true,
     context: true,
     quota: true,
     compactQuota: false,
   });
 
-  // 中等宽度先折叠缓存命中率
-  assert.deepEqual({ ...helpers.computeCollapseFlags(480, allOn) }, {
-    rate: true,
-    cache: false,
-    context: true,
-    quota: true,
-    compactQuota: false,
-  });
-
-  // 较窄再折叠速率
-  assert.deepEqual({ ...helpers.computeCollapseFlags(370, allOn) }, {
+  // 中等宽度先折叠速率
+  assert.deepEqual({ ...helpers.computeCollapseFlags(440, allOn) }, {
     rate: false,
-    cache: false,
+    usage: true,
+    context: true,
+    quota: true,
+    compactQuota: false,
+  });
+
+  // 较窄再折叠会话/今日用量
+  assert.deepEqual({ ...helpers.computeCollapseFlags(360, allOn) }, {
+    rate: false,
+    usage: false,
     context: true,
     quota: true,
     compactQuota: false,
@@ -120,7 +120,7 @@ test('computeCollapseFlags 严格按“上下文 > 配额 > 速率 > 缓存”�
   // 极窄保留上下文 + 缩写配额
   assert.deepEqual({ ...helpers.computeCollapseFlags(280, allOn) }, {
     rate: false,
-    cache: false,
+    usage: false,
     context: true,
     quota: true,
     compactQuota: true,
@@ -128,8 +128,8 @@ test('computeCollapseFlags 严格按“上下文 > 配额 > 速率 > 缓存”�
 
   // 用户手动关闭的指标始终不显示
   assert.deepEqual(
-    { ...helpers.computeCollapseFlags(700, { showRate: false, showCache: true, showContext: true, showQuota: false }) },
-    { rate: false, cache: true, context: true, quota: false, compactQuota: false },
+    { ...helpers.computeCollapseFlags(700, { showRate: false, showUsage: true, showContext: true, showQuota: false }) },
+    { rate: false, usage: true, context: true, quota: false, compactQuota: false },
   );
 });
 
@@ -168,4 +168,32 @@ test('fillComposerCompactText 仅填入 /compact 并聚焦而不触发表单提�
   assert.equal(focused, true);
   assert.ok(dispatchedEvents.includes('input'));
   assert.equal(submitCount, 0);
+});
+
+test('resolveInsertBeforeNode 即使发送按钮无 send 语义属性也能准确插在右侧按钮组前', () => {
+  const helpers = loadInlineHelpers();
+
+  const modelWrapper = {
+    tagName: 'DIV',
+    getAttribute: () => null,
+    querySelector: (sel) => (sel.includes('model-selector-trigger') ? {} : null),
+  };
+  const micBtn = {
+    tagName: 'BUTTON',
+    previousElementSibling: modelWrapper,
+    getAttribute: (k) => (k === 'aria-label' ? 'Voice input' : null),
+  };
+  const unlabeledSendBtn = {
+    tagName: 'BUTTON',
+    previousElementSibling: micBtn,
+    getAttribute: () => null,
+  };
+  const toolbar = {
+    children: [modelWrapper, micBtn, unlabeledSendBtn],
+    querySelector: () => null,
+  };
+
+  // 即使 unlabeledSendBtn 没被选择器识别，也能回退末位动作按钮并自动越过麦克风按钮插在左侧
+  const anchor = helpers.resolveInsertBeforeNode(toolbar, null);
+  assert.equal(anchor, micBtn);
 });

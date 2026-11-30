@@ -11,7 +11,7 @@ English | [简体中文](./README.md)
 ## Key Features
 
 - **100% Native & Non-Intrusive**: Built strictly on the official Antigravity Plugin + Sidecar specification (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). No client `app.asar` patches; core Aux Pane works out of the box across upgrades.
-- **Optional Inline Composer Status Bar**: When launched with `--remote-debugging-port`, the Sidecar connects over zero-dependency loopback CDP (`Runtime.addBinding` read-only bridge + `Shadow DOM` isolation) to render `tok/s`, cache hit rate, context progress ring, and `5h` / `weekly` quota pills next to the chat Send button—with hover/click details, high-water `/compact` insertion, and silent fallback when debugging is disabled.
+- **Optional Inline Composer Status Bar**: When launched with `--remote-debugging-port`, the Sidecar connects over zero-dependency loopback CDP (`Runtime.addBinding` read-only bridge + `Shadow DOM` isolation) to render `tok/s`, session / today total tokens, context progress ring, and `5h` / `weekly` quota seamlessly to the left of the chat Send button—with hover/click details (including cache hit rate), high-water `/compact` insertion, and silent fallback when debugging is disabled.
 - **Zero Build & Zero External Dependencies**: Powered by native Node.js ESM on the backend and vanilla HTML5 + CSS Variables + SVG on the frontend. Automatically adapts to host light/dark themes and narrow sidebars (`< 360px`).
 - **Dual-Source Collection & Anti-OOM Design**:
   - **Live RPC**: Connects to the local Language Server via Connect RPC, fetching trajectory deltas incrementally by offset and stripping heavy prompt/content text into a `16 MB`-capped LRU projection cache.
@@ -88,9 +88,9 @@ cd antigravity-token-lens
 
 1. After installation, type **`/token-lens`** in any Antigravity chat and click the sidecar pill to open the **Token Lens** Aux Pane.
 2. Click the gear icon in the panel header to override context limits, adjust alert thresholds, choose **Stats Display Units** (`Follow Language`, Chinese `万 / 亿`, or International `K / M / B`), switch to **Availability Alerts** to configure Webhook alert channels, or open **Inline Bar** to inspect CDP status and toggle individual composer capsule metrics.
-   - **Activation note**: Open Token Lens once after restarting Antigravity to wake the background watchdog and CDP bridge. To enable the inline composer bar, start Antigravity from Git Bash with:
+   - **Activation note**: Open Token Lens once after restarting Antigravity to wake the background watchdog and CDP bridge. To enable the inline composer bar, start Antigravity from Git Bash with (`=0` auto-assigns a free port via `DevToolsActivePort`, or use a fixed port like `9222`):
      ```bash
-     antigravity --remote-debugging-port=9222
+     antigravity --remote-debugging-port=0
      ```
 3. Click `EN` / `中文` to toggle UI language; JSON snapshot exports automatically omit watchdog channel configs.
 4. To update, run `git pull --ff-only` inside `~/.gemini/config/plugins/token-lens` (or re-run the installer script) and toggle/reload the plugin on the `Customizations` page.

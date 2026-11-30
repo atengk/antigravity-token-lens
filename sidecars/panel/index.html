@@ -235,8 +235,8 @@
           <span id="lbl-inline-rate">常驻展示生成速率 (tok/s)</span>
         </label>
         <label class="tl-check-row">
-          <input id="input-inline-cache" type="checkbox">
-          <span id="lbl-inline-cache">常驻展示缓存命中率</span>
+          <input id="input-inline-usage" type="checkbox">
+          <span id="lbl-inline-usage">常驻展示累计用量（当前会话 / 今日总计）</span>
         </label>
         <label class="tl-check-row">
           <input id="input-inline-context" type="checkbox">
@@ -257,8 +257,8 @@
             <span id="lbl-inline-guide" class="tl-card-title">Git Bash 启动引导</span>
             <button id="btn-copy-cdp-cmd" class="tl-btn tl-btn-ghost" type="button">复制命令</button>
           </div>
-          <code id="inline-cdp-cmd" class="tl-cdp-cmd">antigravity --remote-debugging-port=9222</code>
-          <div id="inline-cdp-hint" class="tl-wd-hint">未开启调试端口时自动静默降级为纯辅助面板模式；在 Git Bash 携带上述参数重启 Antigravity 即可自动挂载。</div>
+          <code id="inline-cdp-cmd" class="tl-cdp-cmd">antigravity --remote-debugging-port=0</code>
+          <div id="inline-cdp-hint" class="tl-wd-hint">推荐设为 0 自动分配空闲端口并经 DevToolsActivePort 发现（亦可指定固定端口如 9222）；未开调试端口时自动静默降级为纯辅助面板模式。</div>
         </div>
 
         <div id="inline-feedback" class="tl-wd-feedback hidden"></div>

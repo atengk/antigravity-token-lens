@@ -12,11 +12,14 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
+  const SCRIPT_VERSION = '2026-11-30-4';
   const CALL_TIMEOUT_MS = 3500;
 
   const I18N = {
     'zh-CN': {
-      cachePrefix: '缓存',
+      usagePrefix: '累计',
+      dailyPrefix: '今日',
+      quotaPrefix: '配额',
       rateUnit: 'tok/s',
       win5h: '5h',
       winWeekly: '周',
@@ -25,6 +28,8 @@
       popTtft: 'TTFT (最新/均)',
       popCache: '缓存命中 (累计/本轮)',
       popSubagents: '子代理消耗',
+      popSessionTotal: '会话累计总计',
+      popDailyTotal: '今日全量总计',
       popQuota: '配额组',
       popQuota5h: '5小时限额',
       popQuotaWeekly: '每周限额',
@@ -38,7 +43,9 @@
       emptyConvHint: '当前为新对话，发送首条消息后展示上下文与速率',
     },
     en: {
-      cachePrefix: 'Cache',
+      usagePrefix: 'Tot',
+      dailyPrefix: 'Today',
+      quotaPrefix: 'Quota',
       rateUnit: 'tok/s',
       win5h: '5h',
       winWeekly: 'wk',
@@ -47,6 +54,8 @@
       popTtft: 'TTFT (Last/Avg)',
       popCache: 'Cache Hit (All/Last)',
       popSubagents: 'Subagents',
+      popSessionTotal: 'Session Total',
+      popDailyTotal: 'Today Total',
       popQuota: 'Quota Group',
       popQuota5h: '5h Limit',
       popQuotaWeekly: 'Weekly Limit',
@@ -90,19 +99,19 @@
 
   function computeCollapseFlags(width, inlinePrefs = {}) {
     const enabledRate = inlinePrefs.showRate !== false;
-    const enabledCache = inlinePrefs.showCache !== false;
+    const enabledUsage = inlinePrefs.showUsage !== false;
     const enabledContext = inlinePrefs.showContext !== false;
     const enabledQuota = inlinePrefs.showQuota !== false;
 
     const w = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 720;
-    // 优先级：上下文 > 配额 > 速率 > 缓存命中率
-    const hideCache = w < 560;
-    const hideRate = w < 440;
+    // 优先级：上下文 > 配额 > 会话/今日用量 > 生成速率
+    const hideRate = w < 480;
+    const hideUsage = w < 390;
     const compactQuota = w < 330;
 
     return {
       rate: enabledRate && !hideRate,
-      cache: enabledCache && !hideCache,
+      usage: enabledUsage && !hideUsage,
       context: enabledContext,
       quota: enabledQuota,
       compactQuota,
@@ -204,9 +213,14 @@
   function findSendButton(container) {
     if (!container?.querySelector) return null;
     const selectors = [
-      '[data-testid*="send"]',
+      '[data-testid="input-send-button"]',
+      '[data-testid="send-button"]',
+      '[data-testid*="send" i]',
+      '[data-testid*="submit" i]',
       'button[aria-label*="Send" i]',
+      'button[aria-label*="Submit" i]',
       'button[aria-label*="发送"]',
+      'button[aria-label*="提交"]',
       'button[title*="Send" i]',
       'button[title*="发送"]',
       'button[type="submit"]',
@@ -214,6 +228,50 @@
     for (const sel of selectors) {
       const btn = container.querySelector(sel);
       if (btn) return btn;
+    }
+    return null;
+  }
+
+  function isVoiceButton(el) {
+    if (!el || el.tagName !== 'BUTTON') return false;
+    const probe = [
+      el.getAttribute?.('data-testid') || '',
+      el.getAttribute?.('aria-label') || '',
+      el.getAttribute?.('title') || '',
+    ].join(' ');
+    return /(?:mic|voice|audio|record|dictat|语音|麦克风|话筒)/i.test(probe);
+  }
+
+  function resolveInsertBeforeNode(toolbar, sendBtn) {
+    if (!toolbar) return null;
+    if (sendBtn) {
+      let anchor = sendBtn;
+      while (anchor && anchor.parentElement !== toolbar) {
+        anchor = anchor.parentElement;
+      }
+      if (anchor && anchor.parentElement === toolbar) {
+        while (anchor.previousElementSibling && isVoiceButton(anchor.previousElementSibling)) {
+          anchor = anchor.previousElementSibling;
+        }
+        return anchor;
+      }
+    }
+
+    const children = toolbar.children || [];
+    if (children.length >= 2) {
+      let anchor = children[children.length - 1];
+      const hasActionBtn =
+        anchor &&
+        (anchor.tagName === 'BUTTON' ||
+          anchor.getAttribute?.('role') === 'button' ||
+          Boolean(anchor.querySelector?.('button, [role="button"]'))) &&
+        !anchor.querySelector?.('[data-testid="model-selector-trigger"]');
+      if (hasActionBtn) {
+        while (anchor.previousElementSibling && isVoiceButton(anchor.previousElementSibling)) {
+          anchor = anchor.previousElementSibling;
+        }
+        return anchor;
+      }
     }
     return null;
   }
@@ -254,16 +312,7 @@
       if (!verified) continue;
 
       const sendBtn = findSendButton(toolbar);
-      let insertBeforeNode = null;
-      if (sendBtn) {
-        let anchor = sendBtn;
-        while (anchor && anchor.parentElement !== toolbar) {
-          anchor = anchor.parentElement;
-        }
-        if (anchor && anchor.parentElement === toolbar) {
-          insertBeforeNode = anchor;
-        }
-      }
+      const insertBeforeNode = resolveInsertBeforeNode(toolbar, sendBtn);
       return { toolbar, composerRoot, insertBeforeNode };
     }
     return null;
@@ -337,80 +386,101 @@
       display: inline-flex;
       align-items: center;
       position: relative;
-      flex-shrink: 0;
-      margin: 0 6px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      flex: 0 0 auto;
+      margin-left: auto;
+      margin-right: 6px;
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       z-index: 20;
     }
     .tl-root {
-      --tl-bg: rgba(255, 255, 255, 0.88);
       --tl-pop-bg: #ffffff;
-      --tl-fg: #18181b;
-      --tl-muted: #71717a;
-      --tl-border: rgba(24, 24, 27, 0.12);
-      --tl-soft: rgba(24, 24, 27, 0.05);
+      --tl-fg: rgba(51, 65, 85, 0.86);
+      --tl-fg-strong: #0f172a;
+      --tl-muted: rgba(71, 85, 105, 0.66);
+      --tl-dot: rgba(71, 85, 105, 0.36);
+      --tl-hover: rgba(15, 23, 42, 0.055);
+      --tl-border: rgba(15, 23, 42, 0.14);
+      --tl-soft: rgba(15, 23, 42, 0.045);
+      --tl-track: rgba(148, 163, 184, 0.28);
       --tl-accent: #2563eb;
-      --tl-ok: #10b981;
+      --tl-ok: #2563eb;
       --tl-warn: #d97706;
       --tl-crit: #dc2626;
-      --tl-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+      --tl-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
       position: relative;
       display: inline-flex;
       align-items: center;
       color: var(--tl-fg);
     }
     .tl-root[data-theme="dark"] {
-      --tl-bg: rgba(30, 32, 38, 0.88);
-      --tl-pop-bg: #1e2026;
-      --tl-fg: #e4e4e7;
-      --tl-muted: #a1a1aa;
-      --tl-border: rgba(255, 255, 255, 0.13);
-      --tl-soft: rgba(255, 255, 255, 0.07);
-      --tl-accent: #60a5fa;
-      --tl-ok: #34d399;
-      --tl-warn: #fbbf24;
+      --tl-pop-bg: #141720;
+      --tl-fg: rgba(218, 226, 240, 0.78);
+      --tl-fg-strong: #eef1f7;
+      --tl-muted: rgba(148, 160, 182, 0.64);
+      --tl-dot: rgba(148, 160, 182, 0.34);
+      --tl-hover: rgba(255, 255, 255, 0.06);
+      --tl-border: rgba(148, 163, 184, 0.2);
+      --tl-soft: rgba(255, 255, 255, 0.06);
+      --tl-track: rgba(148, 163, 184, 0.26);
+      --tl-accent: #3186ff;
+      --tl-ok: #3186ff;
+      --tl-warn: #f59e0b;
       --tl-crit: #f87171;
-      --tl-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      --tl-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
     }
     .tl-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      height: 22px;
-      padding: 0 8px;
-      border-radius: 999px;
-      border: 1px solid var(--tl-border);
-      background: var(--tl-bg);
+      gap: 0;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 6px;
+      border: 0;
+      background: transparent;
       color: var(--tl-fg);
       font-size: 11px;
-      line-height: 1;
+      line-height: 16px;
       font-variant-numeric: tabular-nums;
       cursor: pointer;
       user-select: none;
       white-space: nowrap;
-      transition: border-color 0.15s ease, background 0.15s ease;
+      transition: background 0.15s ease, color 0.15s ease;
     }
     .tl-pill:hover, .tl-pill.is-open {
-      border-color: var(--tl-accent);
+      background: var(--tl-hover);
+      color: var(--tl-fg-strong);
     }
     .tl-seg {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3.5px;
     }
-    .tl-sep {
-      width: 1px;
-      height: 10px;
-      background: var(--tl-border);
+    .tl-dim {
+      color: var(--tl-muted);
+      font-weight: 400;
+    }
+    .tl-num {
+      font-weight: 550;
+      color: inherit;
+    }
+    .tl-dot {
+      margin: 0 5px;
+      color: var(--tl-dot);
+      font-weight: 600;
+      pointer-events: none;
+    }
+    .tl-dot-sm {
+      margin: 0 2px;
+      color: var(--tl-dot);
     }
     .tl-muted {
       color: var(--tl-muted);
     }
     .is-warn { color: var(--tl-warn); font-weight: 600; }
     .is-critical { color: var(--tl-crit); font-weight: 650; }
-    .ring { width: 14px; height: 14px; flex-shrink: 0; }
-    .ring-track { fill: none; stroke: var(--tl-border); stroke-width: 2.2; }
-    .ring-fill { fill: none; stroke-width: 2.2; stroke-linecap: round; transition: stroke-dashoffset 0.25s ease; }
+    .ring { width: 12px; height: 12px; flex-shrink: 0; }
+    .ring-track { fill: none; stroke: var(--tl-track); stroke-width: 2.1; }
+    .ring-fill { fill: none; stroke-width: 2.1; stroke-linecap: round; transition: stroke-dashoffset 0.25s ease; }
     .ring-fill.is-normal { stroke: var(--tl-ok); }
     .ring-fill.is-warn { stroke: var(--tl-warn); }
     .ring-fill.is-critical { stroke: var(--tl-crit); }
@@ -575,8 +645,15 @@
   }
 
   function mountRuntime(win) {
-    if (win.__tokenLensInlineInstalled) return;
-    win.__tokenLensInlineInstalled = true;
+    if (win.__tokenLensInlineInstalled === SCRIPT_VERSION) return;
+    if (win.__tokenLensInlineInstalled) {
+      try {
+        win.__tokenLensInlineDestroy?.();
+      } catch {
+        // 忽略旧版实例清理异常
+      }
+    }
+    win.__tokenLensInlineInstalled = SCRIPT_VERSION;
 
     const doc = win.document;
     const bridge = createBridgeCaller(win);
@@ -764,33 +841,75 @@
 
       const flags = computeCollapseFlags(toolbarWidth, prefs.inlineStatus);
       const m = lastState.hasConversation ? lastState.metrics : null;
+      const u = lastState.usage || null;
       const q = lastState.quota;
       const segments = [];
 
       if (m && flags.rate && m.latestRate !== null) {
         const prefix = m.isEstimatedRate ? '~' : '';
-        segments.push(el('span', 'tl-seg', `${prefix}${m.latestRate.toFixed(1)} ${dict.rateUnit}`));
+        const seg = el('span', 'tl-seg');
+        seg.append(
+          el('span', 'tl-num', `${prefix}${m.latestRate.toFixed(1)}`),
+          el('span', 'tl-dim', dict.rateUnit),
+        );
+        segments.push(seg);
       }
-      if (m && flags.cache && m.cacheHitRate !== null) {
-        segments.push(el('span', 'tl-seg', `${dict.cachePrefix} ${(m.cacheHitRate * 100).toFixed(1)}%`));
+      if (flags.usage) {
+        const sessionText = m?.sessionText || null;
+        const dailyText = u?.dailyText || null;
+        if (sessionText && dailyText) {
+          const seg = el('span', 'tl-seg');
+          seg.append(
+            el('span', 'tl-dim', dict.usagePrefix),
+            el('span', 'tl-num', sessionText),
+            el('span', 'tl-dot-sm', '/'),
+            el('span', 'tl-num', dailyText),
+          );
+          segments.push(seg);
+        } else if (dailyText) {
+          const seg = el('span', 'tl-seg');
+          seg.append(el('span', 'tl-dim', dict.dailyPrefix), el('span', 'tl-num', dailyText));
+          segments.push(seg);
+        } else if (sessionText) {
+          const seg = el('span', 'tl-seg');
+          seg.append(el('span', 'tl-dim', dict.usagePrefix), el('span', 'tl-num', sessionText));
+          segments.push(seg);
+        }
       }
       if (m && flags.context && m.usedPercent !== null) {
         const seg = el('span', 'tl-seg');
         seg.appendChild(createSvgRing(m.usedPercent, m.alertLevel));
-        const pctNode = el('span', m.alertLevel !== 'normal' ? `is-${m.alertLevel}` : '', `${Math.round(m.usedPercent)}%`);
-        seg.appendChild(pctNode);
+        const pctCls = m.alertLevel !== 'normal' ? `tl-num is-${m.alertLevel}` : 'tl-num';
+        seg.appendChild(el('span', pctCls, `${Math.round(m.usedPercent)}%`));
         segments.push(seg);
       }
       if (flags.quota && q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
         const seg = el('span', 'tl-seg');
-        const list = flags.compactQuota ? q.buckets.slice(0, 1) : q.buckets;
-        list.forEach((b, idx) => {
-          if (idx > 0) seg.appendChild(el('span', 'tl-muted', '·'));
-          const lbl = b.window === '5h' ? dict.win5h : b.window === 'weekly' ? dict.winWeekly : b.displayName;
-          const pctText = b.remainingPct !== null ? `${Math.round(b.remainingPct)}%` : '--';
-          const cls = b.alertLevel !== 'normal' ? `is-${b.alertLevel}` : '';
-          seg.appendChild(el('span', cls, `${lbl} ${pctText}`));
-        });
+        const fmtPctStr = (b) => (b.remainingPct !== null ? `${Math.round(b.remainingPct)}%` : '--');
+        const lblOf = (b) => (b.window === '5h' ? dict.win5h : b.window === 'weekly' ? dict.winWeekly : b.displayName);
+
+        if (q.buckets.length >= 2 && !flags.compactQuota) {
+          const b0 = q.buckets[0];
+          const b1 = q.buckets[1];
+          const cls0 = b0.alertLevel !== 'normal' ? `tl-num is-${b0.alertLevel}` : 'tl-num';
+          const cls1 = b1.alertLevel !== 'normal' ? `tl-num is-${b1.alertLevel}` : 'tl-num';
+          seg.title = `${lblOf(b0)} ${fmtPctStr(b0)} · ${lblOf(b1)} ${fmtPctStr(b1)}`;
+          seg.append(
+            el('span', 'tl-dim', dict.quotaPrefix),
+            el('span', cls0, fmtPctStr(b0)),
+            el('span', 'tl-dot-sm', '/'),
+            el('span', cls1, fmtPctStr(b1)),
+          );
+        } else {
+          // 极窄或单桶场景优先展示余量最低的桶
+          const picked = q.buckets.reduce((best, cur) => {
+            const br = best.remainingPct ?? 100;
+            const cr = cur.remainingPct ?? 100;
+            return cr < br ? cur : best;
+          }, q.buckets[0]);
+          const cls = picked.alertLevel !== 'normal' ? `tl-num is-${picked.alertLevel}` : 'tl-num';
+          seg.append(el('span', 'tl-dim', lblOf(picked)), el('span', cls, fmtPctStr(picked)));
+        }
         segments.push(seg);
       }
 
@@ -802,7 +921,7 @@
       hostEl.style.display = 'inline-flex';
       pillEl.replaceChildren();
       segments.forEach((seg, idx) => {
-        if (idx > 0) pillEl.appendChild(el('span', 'tl-sep'));
+        if (idx > 0) pillEl.appendChild(el('span', 'tl-dot', '·'));
         pillEl.appendChild(seg);
       });
 
@@ -817,6 +936,7 @@
       const lang = prefs.lang === 'en' ? 'en' : 'zh-CN';
       const dict = I18N[lang] || I18N['zh-CN'];
       const m = lastState.hasConversation ? lastState.metrics : null;
+      const u = lastState.usage || null;
       const q = lastState.quota;
 
       popEl.replaceChildren();
@@ -828,6 +948,14 @@
       const statusText = m?.isRunning ? dict.statusRunning : m?.source === 'transcript' ? dict.statusTranscript : dict.statusRpc;
       head.appendChild(el('span', `tl-tag ${m?.isRunning ? 'is-running' : ''}`, statusText));
       popEl.appendChild(head);
+
+      const addKvTo = (gridEl, k, v, titleText = '') => {
+        const box = el('div', 'tl-kv');
+        const valNode = el('span', 'tl-v', v);
+        if (titleText) valNode.title = titleText;
+        box.append(el('span', 'tl-k', k), valNode);
+        gridEl.appendChild(box);
+      };
 
       if (m) {
         const ctxBox = el('div', 'tl-box');
@@ -847,24 +975,24 @@
         popEl.appendChild(ctxBox);
 
         const grid = el('div', 'tl-grid');
-        const addKv = (k, v, titleText = '') => {
-          const box = el('div', 'tl-kv');
-          const valNode = el('span', 'tl-v', v);
-          if (titleText) valNode.title = titleText;
-          box.append(el('span', 'tl-k', k), valNode);
-          grid.appendChild(box);
-        };
-        addKv(dict.popRate, m.latestRate !== null ? `${m.isEstimatedRate ? '~' : ''}${m.latestRate.toFixed(1)} ${dict.rateUnit}` : '—');
+        addKvTo(grid, dict.popRate, m.latestRate !== null ? `${m.isEstimatedRate ? '~' : ''}${m.latestRate.toFixed(1)} ${dict.rateUnit}` : '—');
         const ttftLast = m.latestTtftSec !== null ? `${m.latestTtftSec.toFixed(2)}s` : '—';
         const ttftAvg = m.avgTtftSec !== null ? `${m.avgTtftSec.toFixed(2)}s` : '—';
-        addKv(dict.popTtft, `${ttftLast} / ${ttftAvg}`);
+        addKvTo(grid, dict.popTtft, `${ttftLast} / ${ttftAvg}`);
         const cAll = m.cacheHitRate !== null ? `${(m.cacheHitRate * 100).toFixed(1)}%` : '—';
         const cLast = m.latestCacheHitRate !== null ? `${(m.latestCacheHitRate * 100).toFixed(1)}%` : '—';
-        addKv(dict.popCache, `${cAll} / ${cLast}`);
-        addKv(`${dict.popSubagents} (${m.subagentCount})`, m.subagentsText || '0', m.subagentsTitle || '');
+        addKvTo(grid, dict.popCache, `${cAll} / ${cLast}`);
+        addKvTo(grid, `${dict.popSubagents} (${m.subagentCount})`, m.subagentsText || '0', m.subagentsTitle || '');
+        addKvTo(grid, dict.popSessionTotal, m.sessionText || '—', m.sessionTitle || '');
+        addKvTo(grid, dict.popDailyTotal, u?.dailyText || '—', u?.dailyTitle || '');
         popEl.appendChild(grid);
       } else {
         popEl.appendChild(el('div', 'tl-box tl-muted', dict.emptyConvHint));
+        if (u?.dailyText) {
+          const grid = el('div', 'tl-grid');
+          addKvTo(grid, dict.popDailyTotal, u.dailyText, u.dailyTitle || '');
+          popEl.appendChild(grid);
+        }
       }
 
       if (q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
@@ -1052,6 +1180,7 @@
     formatCountdown,
     detectTheme,
     findComposerMountPoint,
+    resolveInsertBeforeNode,
     extractCascadeIdFromDom,
     extractComposerModel,
     mountRuntime,

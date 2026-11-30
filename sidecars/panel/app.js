@@ -223,14 +223,14 @@
       settingsTabInline: '内嵌状态栏',
       inlineEnabledLabel: '启用主聊天输入框内嵌状态栏（需开启调试端口）',
       inlineRateLabel: '常驻展示生成速率 (tok/s)',
-      inlineCacheLabel: '常驻展示缓存命中率',
+      inlineUsageLabel: '常驻展示累计用量（当前会话 / 今日总计）',
       inlineContextLabel: '常驻展示上下文占用环形进度',
       inlineQuotaLabel: '常驻展示当前模型配额 (5h / 周)',
       inlinePortLabel: 'CDP 调试端口覆盖（可选）',
       inlinePortPlaceholder: '自动 (DevToolsActivePort / 9222)',
       inlineGuideTitle: 'Git Bash 启动引导',
       inlineCopyCmd: '复制命令',
-      inlineCdpHint: '未开启调试端口时自动静默降级为纯辅助面板模式；在 Git Bash 携带上述参数重启 Antigravity 即可自动挂载。',
+      inlineCdpHint: '推荐设为 0 自动分配空闲端口并经 DevToolsActivePort 发现（亦可指定固定端口如 9222）；未开调试端口时自动静默降级为纯辅助面板模式。',
       inlineSaveBtn: '保存内嵌栏配置',
       inlineStatusDisabled: '内嵌状态栏已禁用',
       inlineStatusConnected: 'CDP 已连接 · 端口 {port} ({n} 个主窗口)',
@@ -452,14 +452,14 @@
       settingsTabInline: 'Inline Bar',
       inlineEnabledLabel: 'Enable inline composer status bar (requires debug port)',
       inlineRateLabel: 'Show streaming rate (tok/s)',
-      inlineCacheLabel: 'Show cache hit rate',
+      inlineUsageLabel: 'Show cumulative usage (session / today total)',
       inlineContextLabel: 'Show context window progress ring',
       inlineQuotaLabel: 'Show active model quota (5h / weekly)',
       inlinePortLabel: 'CDP Debug Port Override (Optional)',
       inlinePortPlaceholder: 'Auto (DevToolsActivePort / 9222)',
       inlineGuideTitle: 'Git Bash Launch Guide',
       inlineCopyCmd: 'Copy Command',
-      inlineCdpHint: 'Silently falls back to Aux Pane mode when no debug port is open; launch Antigravity from Git Bash with the flag above to attach automatically.',
+      inlineCdpHint: 'Recommended: =0 auto-assigns a free port via DevToolsActivePort (fixed ports like 9222 also work); silently falls back to Aux Pane mode when no debug port is open.',
       inlineSaveBtn: 'Save Inline Bar',
       inlineStatusDisabled: 'Inline status bar disabled',
       inlineStatusConnected: 'CDP connected · port {port} ({n} window(s))',
@@ -648,7 +648,7 @@
     $('btn-settings-tab-inline').textContent = t('settingsTabInline');
     $('lbl-inline-enabled').textContent = t('inlineEnabledLabel');
     $('lbl-inline-rate').textContent = t('inlineRateLabel');
-    $('lbl-inline-cache').textContent = t('inlineCacheLabel');
+    $('lbl-inline-usage').textContent = t('inlineUsageLabel');
     $('lbl-inline-context').textContent = t('inlineContextLabel');
     $('lbl-inline-quota').textContent = t('inlineQuotaLabel');
     $('lbl-inline-port').textContent = t('inlinePortLabel');
@@ -2876,7 +2876,7 @@
     const cfg = prefs?.inlineStatus || {};
     $('input-inline-enabled').checked = cfg.enabled !== false;
     $('input-inline-rate').checked = cfg.showRate !== false;
-    $('input-inline-cache').checked = cfg.showCache !== false;
+    $('input-inline-usage').checked = cfg.showUsage !== false;
     $('input-inline-context').checked = cfg.showContext !== false;
     $('input-inline-quota').checked = cfg.showQuota !== false;
     $('input-inline-port').value = Number.isInteger(cfg.cdpPort) ? String(cfg.cdpPort) : '';
@@ -2900,7 +2900,7 @@
       inlineStatus: {
         enabled: $('input-inline-enabled').checked,
         showRate: $('input-inline-rate').checked,
-        showCache: $('input-inline-cache').checked,
+        showUsage: $('input-inline-usage').checked,
         showContext: $('input-inline-context').checked,
         showQuota: $('input-inline-quota').checked,
         cdpPort,

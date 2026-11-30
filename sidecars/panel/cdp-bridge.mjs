@@ -33,7 +33,7 @@ function sanitizeInlinePreferences(preferences = {}) {
     inlineStatus: {
       enabled: inline.enabled !== false,
       showRate: inline.showRate !== false,
-      showCache: inline.showCache !== false,
+      showUsage: inline.showUsage !== false,
       showContext: inline.showContext !== false,
       showQuota: inline.showQuota !== false,
       cdpPort: Number.isInteger(inline.cdpPort) ? inline.cdpPort : null,
@@ -97,6 +97,7 @@ function buildCompactQuotaSummary(quota) {
  * @param {string|null} [params.composerModel=null] 输入框模型选择器显示名
  * @param {object|null} [params.snapshot=null] PanelService 会话快照
  * @param {object|null} [params.quota=null] PanelService 账号配额快照
+ * @param {object|null} [params.usageStats=null] PanelService 当日周期用量汇总
  * @param {object} [params.preferences={}] 用户偏好配置（将被强制脱敏）
  * @param {{ mode?: string }|null} [params.hostTheme=null] 宿主主题配置
  * @return {object}
@@ -106,12 +107,15 @@ export function buildInlineStatePayload({
   composerModel = null,
   snapshot = null,
   quota = null,
+  usageStats = null,
   preferences = {},
   hostTheme = null,
 } = {}) {
   const safePrefs = sanitizeInlinePreferences(preferences);
   const unitOpts = { lang: safePrefs.lang, unitSystem: safePrefs.unitSystem };
   const hasConversation = Boolean(cascadeId && snapshot && !snapshot.empty && !snapshot.notFound);
+  const rawDaily = usageStats?.selected?.totalTokens;
+  const dailyTotalTokens = typeof rawDaily === 'number' && Number.isFinite(rawDaily) ? rawDaily : null;
 
   let metrics = null;
   if (hasConversation) {
@@ -122,6 +126,8 @@ export function buildInlineStatePayload({
     const ch = snapshot.cache || {};
     const tot = snapshot.totals || {};
     const subTokens = tot.subagents?.totalTokens ?? 0;
+    const rawSession = tot.grand?.totalTokens;
+    const sessionTotalTokens = typeof rawSession === 'number' && Number.isFinite(rawSession) ? rawSession : null;
 
     metrics = {
       conversationId: conv.id || cascadeId,
@@ -130,7 +136,7 @@ export function buildInlineStatePayload({
       source: snapshot.source || 'rpc',
       usedTokens: ctx.usedTokens ?? null,
       maxTokens: ctx.maxTokens ?? null,
-      // 上下文容量严格采用国际 K/M 规格单位，子代理累计遵循用户 Display Unit System（ADR-0007）
+      // 上下文容量严格采用国际 K/M 规格单位，会话/当日累计与子代理累计遵循 Display Unit System（ADR-0007）
       usedText: fmtCompact(ctx.usedTokens, { unitSystem: 'intl' }),
       maxText: fmtCompact(ctx.maxTokens, { unitSystem: 'intl' }),
       usedExactTitle: fmtCompactTitle(ctx.usedTokens, { unitSystem: 'intl', includeContrast: false }),
@@ -145,6 +151,9 @@ export function buildInlineStatePayload({
       avgTtftSec: typeof tm.avgTtftSec === 'number' && Number.isFinite(tm.avgTtftSec) ? tm.avgTtftSec : null,
       cacheHitRate: typeof ch.cumulativeHitRate === 'number' && Number.isFinite(ch.cumulativeHitRate) ? ch.cumulativeHitRate : null,
       latestCacheHitRate: typeof ch.latestHitRate === 'number' && Number.isFinite(ch.latestHitRate) ? ch.latestHitRate : null,
+      sessionTotalTokens,
+      sessionText: sessionTotalTokens !== null ? fmtCompact(sessionTotalTokens, unitOpts) : null,
+      sessionTitle: sessionTotalTokens !== null ? fmtCompactTitle(sessionTotalTokens, unitOpts) : '',
       subagentCount: Number(tot.subagentCount) || 0,
       subagentTotalTokens: subTokens,
       subagentsText: fmtCompact(subTokens, unitOpts),
@@ -160,6 +169,11 @@ export function buildInlineStatePayload({
     hostTheme: { mode: hostTheme?.mode || snapshot?.hostTheme?.mode || 'system' },
     preferences: safePrefs,
     metrics,
+    usage: {
+      dailyTotalTokens,
+      dailyText: dailyTotalTokens !== null ? fmtCompact(dailyTotalTokens, unitOpts) : null,
+      dailyTitle: dailyTotalTokens !== null ? fmtCompactTitle(dailyTotalTokens, unitOpts) : '',
+    },
     quota: buildCompactQuotaSummary(quota),
   };
 }
@@ -465,9 +479,12 @@ export class CdpBridge {
     const quotaModel = composerModel || snapModel;
     const quotaModelKey = composerModel && snapModel && composerModel !== snapModel ? null : snapModelKey;
 
-    const [quota, hostTheme] = await Promise.all([
-      // 严格复用 ls-client 既有缓存，绝不从高频页面轮询绕过 TTL 强刷配额
+    const [quota, usageStats, hostTheme] = await Promise.all([
+      // 严格复用 ls-client 与 usage-ledger 既有缓存，绝不从高频页面轮询绕过 TTL 强刷
       this.#panelService.getQuota({ model: quotaModel, modelKey: quotaModelKey, force: false }),
+      typeof this.#panelService.getUsageStats === 'function'
+        ? this.#panelService.getUsageStats({ period: 'day', force: false }).catch(() => null)
+        : Promise.resolve(null),
       snapshot?.hostTheme
         ? Promise.resolve(snapshot.hostTheme)
         : this.#getHostThemeFn
@@ -480,6 +497,7 @@ export class CdpBridge {
       composerModel,
       snapshot,
       quota,
+      usageStats,
       preferences,
       hostTheme,
     });

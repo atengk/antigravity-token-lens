@@ -38,7 +38,7 @@ function createFakeClient() {
 }
 
 function createFakePanelService(overrides = {}) {
-  const calls = { snapshot: [], quota: [], updatePrefs: 0 };
+  const calls = { snapshot: [], quota: [], usage: [], updatePrefs: 0 };
   const service = {
     calls,
     async getPreferences() {
@@ -50,7 +50,7 @@ function createFakePanelService(overrides = {}) {
         inlineStatus: {
           enabled: true,
           showRate: true,
-          showCache: true,
+          showUsage: true,
           showContext: true,
           showQuota: true,
           cdpPort: null,
@@ -60,6 +60,14 @@ function createFakePanelService(overrides = {}) {
           channels: [{ id: 'c1', urlMask: 'https://open.feishu.cn/***', hasSecret: true }],
         },
         ...overrides.preferences,
+      };
+    },
+    async getUsageStats(params) {
+      calls.usage.push(params);
+      if (overrides.getUsageStats) return overrides.getUsageStats(params);
+      return {
+        period: 'day',
+        selected: { totalTokens: 32_805_000 },
       };
     },
     async getSnapshot(params) {
@@ -95,6 +103,7 @@ function createFakePanelService(overrides = {}) {
         totals: {
           subagentCount: 2,
           subagents: { totalTokens: 125_000 },
+          grand: { totalTokens: 4_582_000 },
         },
         preferences: await service.getPreferences(),
         hostTheme: { mode: 'dark' },
@@ -161,27 +170,33 @@ test('buildInlineStatePayload 严格遵守 ADR-0007 单位分流并剥离 watchd
       throughput: { latestStreamingTps: 72.3, avgStreamingTps: 61.1, latestTtftSec: 1.2 },
       timing: { avgTtftSec: 1.5 },
       cache: { cumulativeHitRate: 0.85, latestHitRate: 0.9 },
-      totals: { subagentCount: 3, subagents: { totalTokens: 125_000 } },
+      totals: { subagentCount: 3, subagents: { totalTokens: 125_000 }, grand: { totalTokens: 4_582_000 } },
     },
     quota: {
       available: true,
       activeGroupIndex: 0,
       groups: [{ displayName: 'Gemini', alertLevel: 'normal', isActive: true, buckets: [] }],
     },
+    usageStats: {
+      period: 'day',
+      selected: { totalTokens: 32_805_000 },
+    },
     preferences: {
       lang: 'zh-CN',
       unitSystem: 'auto',
       warnAt: 70,
       criticalAt: 85,
-      inlineStatus: { enabled: true, showRate: true, showCache: true, showContext: true, showQuota: true, cdpPort: null },
+      inlineStatus: { enabled: true, showRate: true, showUsage: true, showContext: true, showQuota: true, cdpPort: null },
       watchdog: { channels: [{ urlMask: 'secret-url' }] },
     },
     hostTheme: { mode: 'dark' },
   });
 
-  // 上下文固定 K/M，子代理总计在 zh-CN auto 下使用 万/亿
+  // 上下文固定 K/M，会话累计、今日总计与子代理累计在 zh-CN auto 下使用 万/亿
   assert.equal(payload.metrics.usedText, '256.0K');
   assert.equal(payload.metrics.maxText, '512.0K');
+  assert.equal(payload.metrics.sessionText, '458.2万');
+  assert.equal(payload.usage.dailyText, '3,281万');
   assert.equal(payload.metrics.subagentsText, '12.5万');
   assert.equal(payload.metrics.subagentCount, 3);
   assert.equal(payload.preferences.watchdog, undefined);
@@ -243,6 +258,10 @@ test('CdpBridge 仅开放只读查询、强制 force:false 配额缓存并严格
   const emptyEval = client.sent.filter((s) => s.method === 'Runtime.evaluate').at(-1);
   assert.ok(emptyEval.params.expression.includes('"hasConversation":false'));
   assert.ok(emptyEval.params.expression.includes('"5h"'));
+  assert.equal(service.calls.usage.length, 1);
+  assert.equal(service.calls.usage[0].period, 'day');
+  assert.equal(service.calls.usage[0].force, false);
+  assert.ok(emptyEval.params.expression.includes('"dailyText":"3,281万"'));
 
   // 3) 有效 cascadeId 查询完整快照与配额，且偏好变更立即广播通知页面
   const convId = '11111111-2222-4333-8444-555555555555';
@@ -275,7 +294,7 @@ test('notifyPreferencesChanged 在禁用前先广播隐藏通知并支持更换 
     unitSystem: 'auto',
     warnAt: 70,
     criticalAt: 85,
-    inlineStatus: { enabled: inlineEnabled, showRate: true, showCache: true, showContext: true, showQuota: true, cdpPort },
+    inlineStatus: { enabled: inlineEnabled, showRate: true, showUsage: true, showContext: true, showQuota: true, cdpPort },
   });
 
   const bridge = new CdpBridge({

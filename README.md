@@ -11,7 +11,7 @@
 ## 核心特性
 
 - **纯原生零侵入**：严格遵循 Antigravity Plugin + Sidecar 规范，不修改客户端 `app.asar`，核心辅助面板免疫版本升级破坏。
-- **可选输入框内嵌状态栏（Inline Composer Status Bar）**：当宿主携带 `--remote-debugging-port` 启动时，Sidecar 通过原生零依赖回环 CDP + `Runtime.addBinding` 只读桥接 + `Shadow DOM` 隔离，在主聊天输入框发送按钮左侧渲染实时 `tok/s`、缓存命中率、上下文环形进度与 `5h` / `weekly` 配额胶囊（悬停/点击展开详情与高水位快捷填入 `/compact`）；未开调试端口时静默降级为纯辅助面板模式。
+- **可选输入框内嵌状态栏（Inline Composer Status Bar）**：当宿主携带 `--remote-debugging-port` 启动时，Sidecar 通过原生零依赖回环 CDP + `Runtime.addBinding` 只读桥接 + `Shadow DOM` 隔离，在主聊天输入框发送按钮左侧无边框展示实时 `tok/s`、当前会话累计 / 今日全量 Token、上下文环形进度与 `5h` / `weekly` 配额（悬停/点击展开含缓存命中率在内的详情卡片与高水位快捷填入 `/compact`）；未开调试端口时静默降级为纯辅助面板模式。
 - **零外部构建依赖**：后端基于原生 Node.js ESM（`node:http` / `node:fs` / `node:child_process`），前端基于原生 HTML5 + CSS Variables + SVG，自适应宿主亮/暗主题与 `< 360px` 窄侧边栏。
 - **双源采集与防 OOM 防护**：
   - **主通道（Live RPC）**：直连本机 Language Server Trajectory Connect RPC，按偏移量增量拉取并实时剥离大段文本字段，内存仅保留不超过 `16 MB` 的统计投影 LRU 缓存，绝不产生磁盘账本膨胀。
@@ -89,9 +89,9 @@ cd antigravity-token-lens
 
 1. 安装完成后，在 Antigravity 任意对话窗口中输入 **`/token-lens`** 并发送，点击回答中的 **`打开 Token Lens 实时面板`** 胶囊即可在右侧 Aux Pane 打开看板（也可在侧边栏 `Customizations` 页面确认插件已启用）。
 2. **自定义上下文上限、预警线、展示单位制与内嵌状态栏**：点击面板右上角齿轮图标，可按模型或当前会话覆盖上下文上限（如 `128K`、`200K`、`512K`、`1M`、`2M`）、调整注意/预警百分比、切换 **「统计展示单位制」**，并在 **「内嵌状态栏」** 页签查看 CDP 连接状态与启停常驻指标项；偏好配置自动原子持久化并即时同步至内嵌状态栏。
-   - **开启内嵌状态栏（可选）**：在 Git Bash 中以调试端口启动 Antigravity，并在重启后打开一次 Token Lens 面板唤醒 Sidecar 即可自动挂载：
+   - **开启内嵌状态栏（可选）**：在 Git Bash 中以调试端口启动 Antigravity（推荐 `=0` 自动分配空闲端口经 `DevToolsActivePort` 发现，亦可指定固定端口如 `9222`），并在重启后打开一次 Token Lens 面板唤醒 Sidecar 即可自动挂载：
      ```bash
-     antigravity --remote-debugging-port=9222
+     antigravity --remote-debugging-port=0
      ```
 3. **配置可用性巡检与告警通知**：点击顶部巡检状态胶囊或右上角齿轮图标切换至 **「可用性巡检与通知」** 页签，添加飞书 / 钉钉 / 企业微信 / 通用 Webhook 通道并点击 **「测试此通道」** 即可验证推送，同时支持查看最近 `20` 条告警与投递回执流水。
    - **激活说明**：每次重启 Antigravity 后打开一次 Token Lens 面板即可唤醒后台巡检，激活后即使切走面板标签页仍可持续在后台监控。

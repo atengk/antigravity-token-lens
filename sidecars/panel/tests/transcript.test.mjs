@@ -160,18 +160,18 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
     assert.deepEqual(init.inlineStatus, {
       enabled: true,
       showRate: true,
-      showCache: true,
+      showUsage: true,
       showContext: true,
       showQuota: true,
       cdpPort: null,
     });
 
     const inlineUpdated = await store.update({
-      inlineStatus: { showCache: false, cdpPort: 9222 },
+      inlineStatus: { showUsage: false, cdpPort: 9222 },
     });
     assert.equal(inlineUpdated.inlineStatus.enabled, true);
     assert.equal(inlineUpdated.inlineStatus.showRate, true);
-    assert.equal(inlineUpdated.inlineStatus.showCache, false);
+    assert.equal(inlineUpdated.inlineStatus.showUsage, false);
     assert.equal(inlineUpdated.inlineStatus.showContext, true);
     assert.equal(inlineUpdated.inlineStatus.showQuota, true);
     assert.equal(inlineUpdated.inlineStatus.cdpPort, 9222);
@@ -180,7 +180,7 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
       inlineStatus: { enabled: false, cdpPort: null },
     });
     assert.equal(inlineCleared.inlineStatus.enabled, false);
-    assert.equal(inlineCleared.inlineStatus.showCache, false);
+    assert.equal(inlineCleared.inlineStatus.showUsage, false);
     assert.equal(inlineCleared.inlineStatus.cdpPort, null);
 
     const safeInline = normalizePreferences({
