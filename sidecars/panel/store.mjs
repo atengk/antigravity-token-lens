@@ -26,6 +26,15 @@ export const DEFAULT_WATCHDOG_PREFERENCES = Object.freeze({
   channels: [],
 });
 
+export const DEFAULT_INLINE_STATUS_PREFERENCES = Object.freeze({
+  enabled: true,
+  showRate: true,
+  showCache: true,
+  showContext: true,
+  showQuota: true,
+  cdpPort: null,
+});
+
 export const DEFAULT_PREFERENCES = Object.freeze({
   lang: 'zh-CN',
   unitSystem: 'auto',
@@ -33,6 +42,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   criticalAt: 85,
   contextLimitOverrides: {},
   watchdog: DEFAULT_WATCHDOG_PREFERENCES,
+  inlineStatus: DEFAULT_INLINE_STATUS_PREFERENCES,
 });
 
 const MAX_OVERRIDES = 100;
@@ -118,12 +128,54 @@ export function normalizeWatchdogPreferences(raw, base = DEFAULT_WATCHDOG_PREFER
   };
 }
 
+export const MIN_USER_PORT = 1024;
+export const MAX_USER_PORT = 65535;
+
+/**
+ * 校验并解析用户/调试 TCP 端口（限定 1024..65535 有效区间）。
+ *
+ * @param {unknown} raw 原始端口输入
+ * @return {number|null}
+ */
+export function parseValidPort(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const port = Number(raw);
+  return Number.isInteger(port) && port >= MIN_USER_PORT && port <= MAX_USER_PORT ? port : null;
+}
+
+/**
+ * 校验并规范化输入框内嵌状态栏配置。
+ *
+ * @param {unknown} raw 原始内嵌栏配置
+ * @param {object} [base=DEFAULT_INLINE_STATUS_PREFERENCES] 基础配置
+ * @return {{ enabled: boolean, showRate: boolean, showCache: boolean, showContext: boolean, showQuota: boolean, cdpPort: number|null }}
+ */
+export function normalizeInlineStatusPreferences(raw, base = DEFAULT_INLINE_STATUS_PREFERENCES) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const boolOr = (key, fallback) =>
+    typeof src[key] === 'boolean' ? src[key] : Boolean(base?.[key] ?? fallback);
+
+  let cdpPort = parseValidPort(base?.cdpPort);
+  if (src.cdpPort !== undefined) {
+    cdpPort = src.cdpPort === 0 ? null : parseValidPort(src.cdpPort);
+  }
+
+  return {
+    enabled: boolOr('enabled', true),
+    showRate: boolOr('showRate', true),
+    showCache: boolOr('showCache', true),
+    showContext: boolOr('showContext', true),
+    showQuota: boolOr('showQuota', true),
+    cdpPort,
+  };
+}
+
 /**
  * 校验并规范化用户偏好对象。
  *
  * @param {unknown} raw 原始偏好输入
  * @param {object} [base=DEFAULT_PREFERENCES] 基础默认值
- * @return {{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object }}
+ * @return {{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object, inlineStatus: object }}
  */
 export function normalizePreferences(raw, base = DEFAULT_PREFERENCES) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -157,8 +209,12 @@ export function normalizePreferences(raw, base = DEFAULT_PREFERENCES) {
   }
 
   const watchdog = normalizeWatchdogPreferences(src.watchdog, base.watchdog || DEFAULT_WATCHDOG_PREFERENCES);
+  const inlineStatus = normalizeInlineStatusPreferences(
+    src.inlineStatus,
+    base.inlineStatus || DEFAULT_INLINE_STATUS_PREFERENCES,
+  );
 
-  return { lang, unitSystem, warnAt, criticalAt, contextLimitOverrides: overrides, watchdog };
+  return { lang, unitSystem, warnAt, criticalAt, contextLimitOverrides: overrides, watchdog, inlineStatus };
 }
 
 /**
@@ -196,7 +252,7 @@ export class PreferencesStore {
   /**
    * 读取当前偏好配置（不存在或损坏时回退默认值）。
    *
-   * @return {Promise<{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object }>}
+   * @return {Promise<{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object, inlineStatus: object }>}
    */
   async load() {
     if (this.#cached) return structuredClone(this.#cached);
@@ -220,7 +276,7 @@ export class PreferencesStore {
    * 合并更新并原子写入偏好配置。
    *
    * @param {object} patch 待合并字段
-   * @return {Promise<{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object }>}
+   * @return {Promise<{ lang: string, unitSystem: string, warnAt: number, criticalAt: number, contextLimitOverrides: Record<string, number>, watchdog: object, inlineStatus: object }>}
    */
   async update(patch) {
     const task = this.#writeQueue.catch(() => {}).then(async () => {
@@ -242,8 +298,19 @@ export class PreferencesStore {
         ? { ...current.watchdog, ...input.watchdog }
         : current.watchdog;
 
+      const mergedInlineStatus =
+        input.inlineStatus && typeof input.inlineStatus === 'object' && !Array.isArray(input.inlineStatus)
+          ? { ...current.inlineStatus, ...input.inlineStatus }
+          : current.inlineStatus;
+
       const next = normalizePreferences(
-        { ...current, ...input, contextLimitOverrides: mergedOverrides, watchdog: mergedWatchdog },
+        {
+          ...current,
+          ...input,
+          contextLimitOverrides: mergedOverrides,
+          watchdog: mergedWatchdog,
+          inlineStatus: mergedInlineStatus,
+        },
         current,
       );
 

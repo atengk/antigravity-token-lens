@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Token Lens (token-lens) Antigravity 插件 macOS / Linux 一键安装与更新脚本。
+# Token Lens (token-lens) Antigravity 插件 Windows Git Bash / macOS / Linux 一键安装与更新脚本。
 #
 # 支持在本地仓库目录直接安装，以及通过 curl | bash 远程单行自动拉取安装/更新。
 # @author Ateng
@@ -44,8 +44,13 @@ copy_payload() {
     if [ ! -e "${abs_src}/${item}" ]; then
       continue
     fi
-    rm -rf "${abs_dst:?}/${item}"
-    cp -R "${abs_src}/${item}" "${abs_dst}/${item}"
+    if [ -d "${abs_src}/${item}" ]; then
+      mkdir -p "${abs_dst}/${item}"
+      # 逐文件覆盖而不删除目录句柄，避免 Windows Git Bash 下运行中的 Sidecar 占用目录导致 rm -rf 失败
+      cp -Rf "${abs_src}/${item}/." "${abs_dst}/${item}/"
+    else
+      cp -f "${abs_src}/${item}" "${abs_dst}/${item}"
+    fi
   done
 }
 

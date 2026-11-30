@@ -32,6 +32,9 @@ jobs:
         run: |
           node --check sidecars/panel/main.mjs
           node --check sidecars/panel/ls-client.mjs
+          node --check sidecars/panel/cdp-client.mjs
+          node --check sidecars/panel/cdp-bridge.mjs
+          node --check sidecars/panel/inline-composer.js
           node --check sidecars/panel/metrics.mjs
           node --check sidecars/panel/transcript.mjs
           node --check sidecars/panel/store.mjs

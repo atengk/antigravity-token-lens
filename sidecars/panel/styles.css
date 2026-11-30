@@ -1831,19 +1831,22 @@ html, body {
 
 .tl-settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 10px;
 }
 
 .tl-settings-tab {
-  flex: 1;
+  flex: 1 1 auto;
   height: 26px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--tl-border);
   background: var(--tl-surface-soft);
   color: var(--tl-fg-2);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -2046,4 +2049,27 @@ html, body {
 .tl-wd-del-meta {
   color: var(--tl-fg-muted);
   font-family: var(--tl-mono);
+}
+
+.tl-inline-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--tl-card-border);
+  background: var(--tl-bg);
+}
+
+.tl-cdp-cmd {
+  display: block;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--tl-surface-soft);
+  border: 1px solid var(--tl-border);
+  font-family: var(--tl-mono);
+  font-size: 11px;
+  color: var(--tl-fg);
+  overflow-x: auto;
+  white-space: nowrap;
 }

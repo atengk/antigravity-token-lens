@@ -107,3 +107,9 @@ _Avoid_: 桌面弹窗、推送方式
 **Watchdog Incident（可用性事件）**:
 由 `Availability Watchdog` 识别的需人工介入阻塞状态（涵盖终态失败、持续重试卡死、上游静默挂起、配额耗尽及 Language Server 失联），按故障指纹去重冷却并跟踪恢复闭环。
 _Avoid_: 告警日志、错误提示
+
+### 输入框内嵌视图 (Inline Composer View)
+
+**Inline Composer Status Bar（内嵌状态栏）**:
+直接嵌入 Antigravity 主聊天输入框底部工具栏的紧凑型实时指标胶囊，与右侧辅助面板共享同一套 `Context Used`、`Host Effective Limit`、吞吐率与 `Quota Group` 语义口径。
+_Avoid_: 桌面悬浮窗、独立指标口径、客户端源码补丁

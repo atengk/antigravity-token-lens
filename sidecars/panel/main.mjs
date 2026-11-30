@@ -19,6 +19,7 @@ import { QuotaHistoryStore, computeQuotaSnapshot } from './quota.mjs';
 import { PreferencesStore, readHostThemeMode, redactPreferences, resolvePlatformPaths } from './store.mjs';
 import { UsageLedgerStore, aggregateUsageByPeriod } from './usage-ledger.mjs';
 import { AvailabilityWatchdog } from './watchdog.mjs';
+import { CdpBridge } from './cdp-bridge.mjs';
 import {
   CONVERSATION_ID_RE,
   listLocalConversations,
@@ -60,6 +61,7 @@ export class PanelService {
   #quotaHistory;
   #usageLedger;
   #watchdog;
+  #cdpBridge = null;
   #prefRevision = 1;
   #lastRpcError = null;
 
@@ -105,7 +107,49 @@ export class PanelService {
     const updated = await this.#prefs.update(patch);
     this.#prefRevision++;
     this.#watchdog?.updateConfig(updated.watchdog, { lang: updated.lang });
+    try {
+      await this.#cdpBridge?.notifyPreferencesChanged();
+    } catch (err) {
+      console.warn('[token-lens] CDP preference sync failed:', err?.message || err);
+    }
     return redactPreferences(updated);
+  }
+
+  /**
+   * 绑定 CDP 桥接器实例以便偏好更新与状态查询联动。
+   *
+   * @param {CdpBridge|null} bridge CDP 桥接器
+   */
+  setCdpBridge(bridge) {
+    this.#cdpBridge = bridge;
+  }
+
+  /**
+   * 读取宿主全局主题偏好（白名单安全读取）。
+   *
+   * @return {Promise<{ mode: 'dark'|'light'|'system' }>}
+   */
+  getHostTheme() {
+    return readHostThemeMode(this.#paths.configFile);
+  }
+
+  /**
+   * 获取当前 CDP 内嵌状态栏连接状态摘要。
+   *
+   * @return {object}
+   */
+  getCdpStatus() {
+    return this.#cdpBridge
+      ? this.#cdpBridge.getStatus()
+      : {
+          enabled: true,
+          connected: false,
+          port: null,
+          source: null,
+          targetCount: 0,
+          lastSyncAt: null,
+          lastError: null,
+        };
   }
 
   /**
@@ -458,6 +502,12 @@ async function startSidecar() {
     lang: initPrefs?.lang || 'zh-CN',
   });
   const service = new PanelService({ lsClient, prefs, paths, quotaHistory, usageLedger, watchdog });
+  const cdpBridge = new CdpBridge({
+    panelService: service,
+    productName: paths.productName,
+    getHostThemeFn: () => service.getHostTheme(),
+  });
+  service.setCdpBridge(cdpBridge);
 
   const indexHtml = readFileSync(join(__dirname, 'index.html'), 'utf8');
   app.page(
@@ -506,6 +556,7 @@ async function startSidecar() {
 
   app.api('/api/preferences', () => service.getPreferences(), 'GET');
   app.api('/api/preferences', (data) => service.updatePreferences(data), 'POST');
+  app.api('/api/cdp/status', () => service.getCdpStatus(), 'GET');
   app.api('/api/watchdog/status', () => service.getWatchdogStatus(), 'GET');
   app.api(
     '/api/watchdog/test',
@@ -546,6 +597,7 @@ async function startSidecar() {
   if (typeof warmupTimer.unref === 'function') warmupTimer.unref();
 
   watchdog.start();
+  cdpBridge.start();
   return app.run();
 }
 

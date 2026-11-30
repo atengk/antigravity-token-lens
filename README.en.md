@@ -10,7 +10,8 @@ English | [简体中文](./README.md)
 
 ## Key Features
 
-- **100% Native & Non-Intrusive**: Built strictly on the official Antigravity Plugin + Sidecar specification (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). No client `app.asar` patches and no runtime DOM injection.
+- **100% Native & Non-Intrusive**: Built strictly on the official Antigravity Plugin + Sidecar specification (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). No client `app.asar` patches; core Aux Pane works out of the box across upgrades.
+- **Optional Inline Composer Status Bar**: When launched with `--remote-debugging-port`, the Sidecar connects over zero-dependency loopback CDP (`Runtime.addBinding` read-only bridge + `Shadow DOM` isolation) to render `tok/s`, cache hit rate, context progress ring, and `5h` / `weekly` quota pills next to the chat Send button—with hover/click details, high-water `/compact` insertion, and silent fallback when debugging is disabled.
 - **Zero Build & Zero External Dependencies**: Powered by native Node.js ESM on the backend and vanilla HTML5 + CSS Variables + SVG on the frontend. Automatically adapts to host light/dark themes and narrow sidebars (`< 360px`).
 - **Dual-Source Collection & Anti-OOM Design**:
   - **Live RPC**: Connects to the local Language Server via Connect RPC, fetching trajectory deltas incrementally by offset and stripping heavy prompt/content text into a `16 MB`-capped LRU projection cache.
@@ -55,35 +56,19 @@ Antigravity automatically discovers plugins under `~/.gemini/config/plugins/`.
 
 ### Option 1: One-line `git clone` (Recommended)
 
+**Windows Git Bash / macOS / Linux:**
+
+```bash
+git clone https://github.com/atengk/antigravity-token-lens.git ~/.gemini/config/plugins/token-lens
+```
+
 **Windows CMD:**
 
 ```bat
 git clone https://github.com/atengk/antigravity-token-lens.git "%USERPROFILE%\.gemini\config\plugins\token-lens"
 ```
 
-**Windows PowerShell:**
-
-```powershell
-git clone https://github.com/atengk/antigravity-token-lens.git "$env:USERPROFILE\.gemini\config\plugins\token-lens"
-```
-
-> Note: Do not paste PowerShell variables (`$env:USERPROFILE` / `$HOME`) into Windows CMD, or CMD will create a literal folder named `$HOME`.
-
-**macOS / Linux:**
-
-```bash
-git clone https://github.com/atengk/antigravity-token-lens.git ~/.gemini/config/plugins/token-lens
-```
-
-### Option 2: One-line Installer Script (Works even without Git)
-
-**Windows PowerShell (run in PowerShell):**
-
-```powershell
-irm https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/install.ps1 | iex
-```
-
-**macOS / Linux:**
+### Option 2: One-line Shell Installer (Windows Git Bash / macOS / Linux)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/install.sh | bash
@@ -94,8 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/
 ```bash
 git clone https://github.com/atengk/antigravity-token-lens.git
 cd antigravity-token-lens
-# Windows: .\install.ps1
-# macOS/Linux: ./install.sh
+./install.sh
 ```
 
 ---
@@ -103,8 +87,11 @@ cd antigravity-token-lens
 ## Usage & Updating
 
 1. After installation, type **`/token-lens`** in any Antigravity chat and click the sidecar pill to open the **Token Lens** Aux Pane.
-2. Click the gear icon in the panel header to override context limits, adjust alert thresholds, or choose **Stats Display Units** (`Follow Language`, Chinese `万 / 亿`, or International `K / M / B`; context sizing & per-turn details stay in `K / M` while cumulative/periodic stats follow your selected unit system), or switch to the **Availability Alerts** tab (or click the top watchdog pill) to configure Webhook alert channels, test delivery, and inspect the latest `20` delivery logs.
-   - **Activation note**: Open Token Lens once after restarting Antigravity to wake the background watchdog (it keeps running even when you switch tabs).
+2. Click the gear icon in the panel header to override context limits, adjust alert thresholds, choose **Stats Display Units** (`Follow Language`, Chinese `万 / 亿`, or International `K / M / B`), switch to **Availability Alerts** to configure Webhook alert channels, or open **Inline Bar** to inspect CDP status and toggle individual composer capsule metrics.
+   - **Activation note**: Open Token Lens once after restarting Antigravity to wake the background watchdog and CDP bridge. To enable the inline composer bar, start Antigravity from Git Bash with:
+     ```bash
+     antigravity --remote-debugging-port=9222
+     ```
 3. Click `EN` / `中文` to toggle UI language; JSON snapshot exports automatically omit watchdog channel configs.
 4. To update, run `git pull --ff-only` inside `~/.gemini/config/plugins/token-lens` (or re-run the installer script) and toggle/reload the plugin on the `Customizations` page.
 

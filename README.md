@@ -10,7 +10,8 @@
 
 ## 核心特性
 
-- **纯原生零侵入**：严格遵循 Antigravity Plugin + Sidecar 规范，不修改客户端 `app.asar`，不注入宿主 DOM，免疫版本升级破坏。
+- **纯原生零侵入**：严格遵循 Antigravity Plugin + Sidecar 规范，不修改客户端 `app.asar`，核心辅助面板免疫版本升级破坏。
+- **可选输入框内嵌状态栏（Inline Composer Status Bar）**：当宿主携带 `--remote-debugging-port` 启动时，Sidecar 通过原生零依赖回环 CDP + `Runtime.addBinding` 只读桥接 + `Shadow DOM` 隔离，在主聊天输入框发送按钮左侧渲染实时 `tok/s`、缓存命中率、上下文环形进度与 `5h` / `weekly` 配额胶囊（悬停/点击展开详情与高水位快捷填入 `/compact`）；未开调试端口时静默降级为纯辅助面板模式。
 - **零外部构建依赖**：后端基于原生 Node.js ESM（`node:http` / `node:fs` / `node:child_process`），前端基于原生 HTML5 + CSS Variables + SVG，自适应宿主亮/暗主题与 `< 360px` 窄侧边栏。
 - **双源采集与防 OOM 防护**：
   - **主通道（Live RPC）**：直连本机 Language Server Trajectory Connect RPC，按偏移量增量拉取并实时剥离大段文本字段，内存仅保留不超过 `16 MB` 的统计投影 LRU 缓存，绝不产生磁盘账本膨胀。
@@ -56,35 +57,19 @@ Antigravity 会自动发现 `~/.gemini/config/plugins/` 下的插件，因此只
 
 ### 方式一：单行 `git clone` 安装（推荐，方便后续 `git pull` 更新）
 
+**Windows Git Bash / macOS / Linux：**
+
+```bash
+git clone https://github.com/atengk/antigravity-token-lens.git ~/.gemini/config/plugins/token-lens
+```
+
 **Windows CMD（命令提示符）：**
 
 ```bat
 git clone https://github.com/atengk/antigravity-token-lens.git "%USERPROFILE%\.gemini\config\plugins\token-lens"
 ```
 
-**Windows PowerShell：**
-
-```powershell
-git clone https://github.com/atengk/antigravity-token-lens.git "$env:USERPROFILE\.gemini\config\plugins\token-lens"
-```
-
-> 注意：请勿把 PowerShell 的 `$env:USERPROFILE` 或 `$HOME` 变量直接粘贴到 CMD 中执行，否则 CMD 会将其当作字面文件夹名创建。
-
-**macOS / Linux：**
-
-```bash
-git clone https://github.com/atengk/antigravity-token-lens.git ~/.gemini/config/plugins/token-lens
-```
-
-### 方式二：一键脚本安装 / 更新（支持无 Git 环境自动下载压缩包）
-
-**Windows PowerShell（请在 PowerShell 中执行）：**
-
-```powershell
-irm https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/install.ps1 | iex
-```
-
-**macOS / Linux：**
+### 方式二：一键脚本安装 / 更新（Windows Git Bash / macOS / Linux）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/install.sh | bash
@@ -95,8 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/atengk/antigravity-token-lens/main/
 ```bash
 git clone https://github.com/atengk/antigravity-token-lens.git
 cd antigravity-token-lens
-# Windows 执行: .\install.ps1
-# macOS/Linux 执行: ./install.sh
+./install.sh
 ```
 
 ---
@@ -104,7 +88,11 @@ cd antigravity-token-lens
 ## 使用与更新
 
 1. 安装完成后，在 Antigravity 任意对话窗口中输入 **`/token-lens`** 并发送，点击回答中的 **`打开 Token Lens 实时面板`** 胶囊即可在右侧 Aux Pane 打开看板（也可在侧边栏 `Customizations` 页面确认插件已启用）。
-2. **自定义上下文上限、预警线与统计展示单位制**：点击面板右上角齿轮图标，可按模型或当前会话覆盖上下文上限（如 `128K`、`200K`、`512K`、`1M`、`2M`）、调整注意/预警百分比，以及切换 **「统计展示单位制」**（上下文水位与单步明细固定采用 `K / M` 规格，累计与周期统计默认跟随语言：中文用 `万 / 亿`、英文用 `K / M / B`，悬停可查看精确整数与对照单位），偏好配置自动原子持久化。
+2. **自定义上下文上限、预警线、展示单位制与内嵌状态栏**：点击面板右上角齿轮图标，可按模型或当前会话覆盖上下文上限（如 `128K`、`200K`、`512K`、`1M`、`2M`）、调整注意/预警百分比、切换 **「统计展示单位制」**，并在 **「内嵌状态栏」** 页签查看 CDP 连接状态与启停常驻指标项；偏好配置自动原子持久化并即时同步至内嵌状态栏。
+   - **开启内嵌状态栏（可选）**：在 Git Bash 中以调试端口启动 Antigravity，并在重启后打开一次 Token Lens 面板唤醒 Sidecar 即可自动挂载：
+     ```bash
+     antigravity --remote-debugging-port=9222
+     ```
 3. **配置可用性巡检与告警通知**：点击顶部巡检状态胶囊或右上角齿轮图标切换至 **「可用性巡检与通知」** 页签，添加飞书 / 钉钉 / 企业微信 / 通用 Webhook 通道并点击 **「测试此通道」** 即可验证推送，同时支持查看最近 `20` 条告警与投递回执流水。
    - **激活说明**：每次重启 Antigravity 后打开一次 Token Lens 面板即可唤醒后台巡检，激活后即使切走面板标签页仍可持续在后台监控。
 4. **切换中/英文**：点击面板右上角 `EN` / `中文` 一键切换，支持一键复制 Markdown 诊断摘要或导出完整 JSON 快照（导出内容已自动剔除告警通道配置）。
@@ -143,9 +131,8 @@ antigravity-token-lens/
 ├── plugin.json                        # Antigravity 插件清单
 ├── CONTEXT.md                         # 核心领域术语表
 ├── docs/
-│   └── adr/                           # 架构决策记录（ADR-0001 ~ 0007）
-├── install.ps1                        # Windows 一键安装 / 更新脚本
-├── install.sh                         # macOS / Linux 一键安装 / 更新脚本
+│   └── adr/                           # 架构决策记录（ADR-0001 ~ 0008）
+├── install.sh                         # Windows Git Bash / macOS / Linux 一键安装 / 更新脚本
 ├── assets/
 │   └── logo.svg                       # 双主题高对比矢量图标
 ├── skills/
@@ -157,6 +144,9 @@ antigravity-token-lens/
         ├── package.json               # Node ESM 声明
         ├── main.mjs                   # SidecarApp 启动器与 HTTP API 服务
         ├── ls-client.mjs              # Language Server RPC 增量客户端与 LRU 缓存
+        ├── cdp-client.mjs             # 零依赖本机回环 CDP WebSocket 与端口发现客户端
+        ├── cdp-bridge.mjs             # CDP 只读桥接编排与多窗口会话隔离
+        ├── inline-composer.js         # 注入主聊天输入框的 Shadow DOM 状态栏脚本
         ├── watchdog.mjs               # 后台可用性巡检状态机与聚合冷却引擎
         ├── notifier.mjs               # 多平台 Webhook 签名投递与路径/密钥脱敏
         ├── quota.mjs                  # 账号配额稀疏采样存储与速率预警分析引擎

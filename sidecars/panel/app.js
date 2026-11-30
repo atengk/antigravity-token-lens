@@ -220,6 +220,23 @@
       wdKindAlert: '告警',
       wdKindRecovery: '恢复',
       wdKindTest: '测试',
+      settingsTabInline: '内嵌状态栏',
+      inlineEnabledLabel: '启用主聊天输入框内嵌状态栏（需开启调试端口）',
+      inlineRateLabel: '常驻展示生成速率 (tok/s)',
+      inlineCacheLabel: '常驻展示缓存命中率',
+      inlineContextLabel: '常驻展示上下文占用环形进度',
+      inlineQuotaLabel: '常驻展示当前模型配额 (5h / 周)',
+      inlinePortLabel: 'CDP 调试端口覆盖（可选）',
+      inlinePortPlaceholder: '自动 (DevToolsActivePort / 9222)',
+      inlineGuideTitle: 'Git Bash 启动引导',
+      inlineCopyCmd: '复制命令',
+      inlineCdpHint: '未开启调试端口时自动静默降级为纯辅助面板模式；在 Git Bash 携带上述参数重启 Antigravity 即可自动挂载。',
+      inlineSaveBtn: '保存内嵌栏配置',
+      inlineStatusDisabled: '内嵌状态栏已禁用',
+      inlineStatusConnected: 'CDP 已连接 · 端口 {port} ({n} 个主窗口)',
+      inlineStatusDisconnected: '未检测到调试端口（纯辅助面板模式）',
+      inlineMsgSaved: '内嵌状态栏配置已保存并立即生效。',
+      inlineMsgSaveFailed: '保存内嵌状态栏配置失败，请检查端口格式（1024-65535）。',
     },
     en: {
       backParent: '← Back to Parent',
@@ -432,6 +449,23 @@
       wdKindAlert: 'Alert',
       wdKindRecovery: 'Recovered',
       wdKindTest: 'Test',
+      settingsTabInline: 'Inline Bar',
+      inlineEnabledLabel: 'Enable inline composer status bar (requires debug port)',
+      inlineRateLabel: 'Show streaming rate (tok/s)',
+      inlineCacheLabel: 'Show cache hit rate',
+      inlineContextLabel: 'Show context window progress ring',
+      inlineQuotaLabel: 'Show active model quota (5h / weekly)',
+      inlinePortLabel: 'CDP Debug Port Override (Optional)',
+      inlinePortPlaceholder: 'Auto (DevToolsActivePort / 9222)',
+      inlineGuideTitle: 'Git Bash Launch Guide',
+      inlineCopyCmd: 'Copy Command',
+      inlineCdpHint: 'Silently falls back to Aux Pane mode when no debug port is open; launch Antigravity from Git Bash with the flag above to attach automatically.',
+      inlineSaveBtn: 'Save Inline Bar',
+      inlineStatusDisabled: 'Inline status bar disabled',
+      inlineStatusConnected: 'CDP connected · port {port} ({n} window(s))',
+      inlineStatusDisconnected: 'No debug port detected (Aux Pane only)',
+      inlineMsgSaved: 'Inline bar settings saved and applied.',
+      inlineMsgSaveFailed: 'Failed to save inline bar settings (port must be 1024-65535).',
     },
   };
 
@@ -473,6 +507,7 @@
     clearSecretDraft: false,
     settingsTab: 'context',
     watchdogTimer: null,
+    cdpStatus: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -610,6 +645,18 @@
     $('btn-save-settings').textContent = t('saveSettings');
     $('btn-settings-tab-context').textContent = t('settingsTabContext');
     $('btn-settings-tab-watchdog').textContent = t('settingsTabWatchdog');
+    $('btn-settings-tab-inline').textContent = t('settingsTabInline');
+    $('lbl-inline-enabled').textContent = t('inlineEnabledLabel');
+    $('lbl-inline-rate').textContent = t('inlineRateLabel');
+    $('lbl-inline-cache').textContent = t('inlineCacheLabel');
+    $('lbl-inline-context').textContent = t('inlineContextLabel');
+    $('lbl-inline-quota').textContent = t('inlineQuotaLabel');
+    $('lbl-inline-port').textContent = t('inlinePortLabel');
+    $('input-inline-port').placeholder = t('inlinePortPlaceholder');
+    $('lbl-inline-guide').textContent = t('inlineGuideTitle');
+    $('btn-copy-cdp-cmd').textContent = t('inlineCopyCmd');
+    $('inline-cdp-hint').textContent = t('inlineCdpHint');
+    $('btn-inline-save').textContent = t('inlineSaveBtn');
     $('wd-activation-hint').textContent = t('wdActivationHint');
     $('lbl-wd-enabled').textContent = t('wdEnabledLabel');
     $('lbl-wd-recovery').textContent = t('wdRecoveryLabel');
@@ -671,6 +718,9 @@
         renderWatchdogStatusBox();
         renderWatchdogDeliveries();
       }
+    }
+    if (!$('settings-drawer').classList.contains('hidden')) {
+      renderCdpStatusBox();
     }
   }
 
@@ -2503,8 +2553,8 @@
     return t('wdChTypeWebhook');
   }
 
-  function showWdFeedback(msg, isOk) {
-    const el = $('wd-feedback');
+  function showBannerFeedback(elId, msg, isOk) {
+    const el = $(elId);
     if (!msg) {
       el.classList.add('hidden');
       el.textContent = '';
@@ -2513,6 +2563,10 @@
     el.textContent = msg;
     el.classList.remove('hidden', 'is-ok', 'is-err');
     el.classList.add(isOk ? 'is-ok' : 'is-err');
+  }
+
+  function showWdFeedback(msg, isOk) {
+    showBannerFeedback('wd-feedback', msg, isOk);
   }
 
   async function refreshWatchdogStatus() {
@@ -2775,11 +2829,95 @@
   }
 
   function switchSettingsTab(tab) {
-    state.settingsTab = tab === 'watchdog' ? 'watchdog' : 'context';
+    state.settingsTab = tab === 'watchdog' ? 'watchdog' : tab === 'inline' ? 'inline' : 'context';
     $('btn-settings-tab-context').classList.toggle('is-active', state.settingsTab === 'context');
     $('btn-settings-tab-watchdog').classList.toggle('is-active', state.settingsTab === 'watchdog');
+    $('btn-settings-tab-inline').classList.toggle('is-active', state.settingsTab === 'inline');
     $('settings-pane-context').classList.toggle('hidden', state.settingsTab !== 'context');
     $('settings-pane-watchdog').classList.toggle('hidden', state.settingsTab !== 'watchdog');
+    $('settings-pane-inline').classList.toggle('hidden', state.settingsTab !== 'inline');
+  }
+
+  function showInlineFeedback(msg, isOk) {
+    showBannerFeedback('inline-feedback', msg, isOk);
+  }
+
+  function renderCdpStatusBox() {
+    const st = state.cdpStatus;
+    const el = $('inline-cdp-status');
+    if (!el) return;
+    if (st && st.enabled === false) {
+      el.textContent = t('inlineStatusDisabled');
+      return;
+    }
+    if (st?.connected && st.port) {
+      el.textContent = t('inlineStatusConnected')
+        .replace('{port}', String(st.port))
+        .replace('{n}', String(st.targetCount || 1));
+      return;
+    }
+    el.textContent = t('inlineStatusDisconnected');
+  }
+
+  async function refreshCdpStatus() {
+    try {
+      const res = await apiFetch('/api/cdp/status');
+      if (!res.ok) return;
+      state.cdpStatus = await res.json();
+      if (!$('settings-drawer').classList.contains('hidden')) {
+        renderCdpStatusBox();
+      }
+    } catch {
+      // CDP 状态查询失败不影响主面板
+    }
+  }
+
+  function populateInlineForm(prefs) {
+    const cfg = prefs?.inlineStatus || {};
+    $('input-inline-enabled').checked = cfg.enabled !== false;
+    $('input-inline-rate').checked = cfg.showRate !== false;
+    $('input-inline-cache').checked = cfg.showCache !== false;
+    $('input-inline-context').checked = cfg.showContext !== false;
+    $('input-inline-quota').checked = cfg.showQuota !== false;
+    $('input-inline-port').value = Number.isInteger(cfg.cdpPort) ? String(cfg.cdpPort) : '';
+    showInlineFeedback('', true);
+    renderCdpStatusBox();
+  }
+
+  async function saveInlineSettings() {
+    const rawPort = $('input-inline-port').value.trim();
+    let cdpPort = null;
+    if (rawPort) {
+      const num = Number(rawPort);
+      if (!Number.isInteger(num) || num < 1024 || num > 65535) {
+        showInlineFeedback(t('inlineMsgSaveFailed'), false);
+        return;
+      }
+      cdpPort = num;
+    }
+
+    const payload = {
+      inlineStatus: {
+        enabled: $('input-inline-enabled').checked,
+        showRate: $('input-inline-rate').checked,
+        showCache: $('input-inline-cache').checked,
+        showContext: $('input-inline-context').checked,
+        showQuota: $('input-inline-quota').checked,
+        cdpPort,
+      },
+    };
+    const res = await apiFetch('/api/preferences', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      showInlineFeedback(t('inlineMsgSaveFailed'), false);
+      return;
+    }
+    state.preferences = await res.json();
+    populateInlineForm(state.preferences);
+    showInlineFeedback(t('inlineMsgSaved'), true);
+    await refreshCdpStatus();
   }
 
   function populateWatchdogForm(prefs) {
@@ -2817,9 +2955,11 @@
     $('input-crit-at').value = String(prefs.criticalAt ?? 85);
     $('input-unit-system').value = prefs.unitSystem || state.unitSystem || 'auto';
     populateWatchdogForm(prefs);
+    populateInlineForm(prefs);
     switchSettingsTab(targetTab);
     $('settings-drawer').classList.remove('hidden');
     void refreshWatchdogStatus();
+    void refreshCdpStatus();
   }
 
   async function saveWatchdogSettings() {
@@ -3025,6 +3165,11 @@
     });
     $('btn-settings-tab-context').addEventListener('click', () => switchSettingsTab('context'));
     $('btn-settings-tab-watchdog').addEventListener('click', () => switchSettingsTab('watchdog'));
+    $('btn-settings-tab-inline').addEventListener('click', () => switchSettingsTab('inline'));
+    $('btn-copy-cdp-cmd').addEventListener('click', () => {
+      void copyText($('inline-cdp-cmd').textContent || '', $('btn-copy-cdp-cmd'));
+    });
+    $('btn-inline-save').addEventListener('click', () => void saveInlineSettings());
     $('btn-close-settings').addEventListener('click', () => $('settings-drawer').classList.add('hidden'));
     $('btn-reset-limit').addEventListener('click', () => {
       $('input-max-tokens').value = '';

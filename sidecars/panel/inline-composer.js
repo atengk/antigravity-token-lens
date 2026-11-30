@@ -1,0 +1,1067 @@
+/**
+ * 注入 Antigravity 主窗口的零依赖 Shadow DOM 输入框内嵌状态栏脚本。
+ *
+ * @author Ateng
+ * @since 2026-11-30
+ */
+
+(function initTokenLensInlineComposer(root) {
+  'use strict';
+
+  const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+  const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
+  const HOST_ID = 'tl-inline-composer-host';
+  const CALL_TIMEOUT_MS = 3500;
+
+  const I18N = {
+    'zh-CN': {
+      cachePrefix: '缓存',
+      rateUnit: 'tok/s',
+      win5h: '5h',
+      winWeekly: '周',
+      popCtx: '上下文窗口',
+      popRate: '最新速率',
+      popTtft: 'TTFT (最新/均)',
+      popCache: '缓存命中 (累计/本轮)',
+      popSubagents: '子代理消耗',
+      popQuota: '配额组',
+      popQuota5h: '5小时限额',
+      popQuotaWeekly: '每周限额',
+      popQuotaFull: '满额待激活',
+      popResetIn: '后重置',
+      btnCompact: '填入 /compact',
+      btnOpenPanel: '打开 Token Lens',
+      statusRunning: '生成中',
+      statusRpc: 'RPC',
+      statusTranscript: '离线',
+      emptyConvHint: '当前为新对话，发送首条消息后展示上下文与速率',
+    },
+    en: {
+      cachePrefix: 'Cache',
+      rateUnit: 'tok/s',
+      win5h: '5h',
+      winWeekly: 'wk',
+      popCtx: 'Context Window',
+      popRate: 'Latest Rate',
+      popTtft: 'TTFT (Last/Avg)',
+      popCache: 'Cache Hit (All/Last)',
+      popSubagents: 'Subagents',
+      popQuota: 'Quota Group',
+      popQuota5h: '5h Limit',
+      popQuotaWeekly: 'Weekly Limit',
+      popQuotaFull: 'Full · idle',
+      popResetIn: 'to reset',
+      btnCompact: 'Insert /compact',
+      btnOpenPanel: 'Open Token Lens',
+      statusRunning: 'Running',
+      statusRpc: 'RPC',
+      statusTranscript: 'Offline',
+      emptyConvHint: 'New chat · context & speed appear after first turn',
+    },
+  };
+
+  function cleanModelText(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/\s+/g, ' ').trim().replace(/[▾⌄▼▲▴]+$/g, '').trim();
+  }
+
+  function extractCascadeIdFromLocation(loc) {
+    if (!loc) return null;
+    const fromPath = String(loc.pathname || '').match(PATH_UUID_RE);
+    if (fromPath) return fromPath[1];
+    const fromHash = String(loc.hash || '').match(PATH_UUID_RE);
+    if (fromHash) return fromHash[1];
+    try {
+      const params = new URLSearchParams(String(loc.search || ''));
+      const cand = params.get('conversationId') || params.get('cascadeId') || '';
+      const m = cand.match(UUID_RE);
+      if (m) return m[0];
+    } catch {
+      // 忽略异常 query 字符串
+    }
+    return null;
+  }
+
+  function isExcludedSelectorChain(tokens = []) {
+    if (!Array.isArray(tokens)) return false;
+    return tokens.some((item) => EXCLUDED_CHAIN_RE.test(String(item || '')));
+  }
+
+  function computeCollapseFlags(width, inlinePrefs = {}) {
+    const enabledRate = inlinePrefs.showRate !== false;
+    const enabledCache = inlinePrefs.showCache !== false;
+    const enabledContext = inlinePrefs.showContext !== false;
+    const enabledQuota = inlinePrefs.showQuota !== false;
+
+    const w = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 720;
+    // 优先级：上下文 > 配额 > 速率 > 缓存命中率
+    const hideCache = w < 560;
+    const hideRate = w < 440;
+    const compactQuota = w < 330;
+
+    return {
+      rate: enabledRate && !hideRate,
+      cache: enabledCache && !hideCache,
+      context: enabledContext,
+      quota: enabledQuota,
+      compactQuota,
+    };
+  }
+
+  function fillComposerText(inputEl, text, opts = {}) {
+    if (!inputEl) return false;
+    try {
+      if (typeof inputEl.focus === 'function') inputEl.focus();
+      const tag = String(inputEl.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const proto =
+          typeof root.HTMLTextAreaElement !== 'undefined' && tag === 'TEXTAREA'
+            ? root.HTMLTextAreaElement.prototype
+            : typeof root.HTMLInputElement !== 'undefined' && tag === 'INPUT'
+              ? root.HTMLInputElement.prototype
+              : null;
+        const setter = proto ? Object.getOwnPropertyDescriptor(proto, 'value')?.set : null;
+        if (setter) setter.call(inputEl, text);
+        else inputEl.value = text;
+        if (typeof inputEl.setSelectionRange === 'function') {
+          inputEl.setSelectionRange(text.length, text.length);
+        }
+      } else {
+        inputEl.textContent = text;
+      }
+
+      const evt = opts.createInputEvent
+        ? opts.createInputEvent('input')
+        : typeof root.Event === 'function'
+          ? new root.Event('input', { bubbles: true })
+          : { type: 'input' };
+      if (typeof inputEl.dispatchEvent === 'function') {
+        inputEl.dispatchEvent(evt);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function formatCountdown(resetTimeIso, resetsInSecFallback) {
+    let sec = null;
+    if (typeof resetTimeIso === 'string' && resetTimeIso) {
+      const ms = Date.parse(resetTimeIso);
+      if (Number.isFinite(ms)) sec = Math.max(0, Math.floor((ms - Date.now()) / 1000));
+    }
+    if (sec === null && typeof resetsInSecFallback === 'number' && Number.isFinite(resetsInSecFallback)) {
+      sec = Math.max(0, Math.floor(resetsInSecFallback));
+    }
+    if (sec === null) return '';
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    const s = sec % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  function detectTheme(doc, win, hostTheme) {
+    try {
+      const targets = [doc.body, doc.documentElement].filter(Boolean);
+      for (const el of targets) {
+        const cls = String(el.className || '');
+        if (/\b(?:vs-dark|hc-black|theme-dark|dark)\b/i.test(cls)) return 'dark';
+        if (/\b(?:vs|theme-light|light)\b/i.test(cls) && !/dark/i.test(cls)) return 'light';
+        const bg = win.getComputedStyle?.(el)?.backgroundColor || '';
+        const rgb = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+        if (rgb) {
+          const alpha = rgb[4] !== undefined ? Number(rgb[4]) : 1;
+          if (alpha > 0.1) {
+            const lum = (0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3])) / 255;
+            return lum < 0.45 ? 'dark' : 'light';
+          }
+        }
+      }
+    } catch {
+      // 忽略样式采样异常
+    }
+    if (hostTheme?.mode === 'dark' || hostTheme?.mode === 'light') return hostTheme.mode;
+    return win.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
+  }
+
+  function hasExcludedAncestor(el) {
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 10) {
+      const cls = typeof cur.className === 'string' ? cur.className : '';
+      const testId = cur.getAttribute?.('data-testid') || '';
+      if (isExcludedSelectorChain([cls, testId])) return true;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
+  function findSendButton(container) {
+    if (!container?.querySelector) return null;
+    const selectors = [
+      '[data-testid*="send"]',
+      'button[aria-label*="Send" i]',
+      'button[aria-label*="发送"]',
+      'button[title*="Send" i]',
+      'button[title*="发送"]',
+      'button[type="submit"]',
+    ];
+    for (const sel of selectors) {
+      const btn = container.querySelector(sel);
+      if (btn) return btn;
+    }
+    return null;
+  }
+
+  function findComposerMountPoint(doc) {
+    if (!doc?.querySelectorAll) return null;
+    const candidates = [];
+    for (const sel of ['.agy-composer-footer', '[data-testid="input-box-bottom-toolbar"]']) {
+      for (const el of doc.querySelectorAll(sel)) candidates.push(el);
+    }
+    for (const trigger of doc.querySelectorAll('[data-testid="model-selector-trigger"]')) {
+      let cur = trigger.parentElement;
+      for (let i = 0; i < 3 && cur; i++) {
+        candidates.push(cur);
+        cur = cur.parentElement;
+      }
+    }
+
+    const seen = new Set();
+    for (const toolbar of candidates) {
+      if (!toolbar || seen.has(toolbar)) continue;
+      seen.add(toolbar);
+      if (hasExcludedAncestor(toolbar)) continue;
+      if (toolbar.offsetParent === null && toolbar.getClientRects?.().length === 0) continue;
+
+      let composerRoot = toolbar;
+      let verified = false;
+      for (let d = 0; d < 5 && composerRoot; d++) {
+        const hasModel = Boolean(composerRoot.querySelector?.('[data-testid="model-selector-trigger"]'));
+        const hasSend = Boolean(findSendButton(composerRoot));
+        const hasInput = Boolean(composerRoot.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]'));
+        if ((hasModel && hasInput) || (hasSend && hasInput) || (hasModel && hasSend)) {
+          verified = true;
+          break;
+        }
+        composerRoot = composerRoot.parentElement;
+      }
+      if (!verified) continue;
+
+      const sendBtn = findSendButton(toolbar);
+      let insertBeforeNode = null;
+      if (sendBtn) {
+        let anchor = sendBtn;
+        while (anchor && anchor.parentElement !== toolbar) {
+          anchor = anchor.parentElement;
+        }
+        if (anchor && anchor.parentElement === toolbar) {
+          insertBeforeNode = anchor;
+        }
+      }
+      return { toolbar, composerRoot, insertBeforeNode };
+    }
+    return null;
+  }
+
+  function extractCascadeIdFromDom(_doc, loc, composerRoot) {
+    let cur = composerRoot;
+    for (let i = 0; i < 8 && cur; i++) {
+      const id = cur.getAttribute?.('data-cascade-id');
+      if (id && UUID_RE.test(id)) return id.match(UUID_RE)[0];
+      cur = cur.parentElement;
+    }
+    return extractCascadeIdFromLocation(loc);
+  }
+
+  function extractComposerModel(composerRoot) {
+    const trigger = composerRoot?.querySelector?.('[data-testid="model-selector-trigger"]');
+    if (!trigger) return null;
+    const text = cleanModelText(trigger.textContent || '');
+    return text || null;
+  }
+
+  function findHostAuxPaneTrigger(doc) {
+    if (!doc?.querySelectorAll) return null;
+    const selectors = [
+      '[data-testid*="token-lens" i]',
+      'button[aria-label*="Token Lens" i]',
+      'button[title*="Token Lens" i]',
+      '[data-sidecar-id="token-lens"]',
+    ];
+    for (const sel of selectors) {
+      for (const el of doc.querySelectorAll(sel)) {
+        if (el && el.offsetParent !== null) return el;
+      }
+    }
+    return null;
+  }
+
+  function createSvgRing(pct, level) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = root.document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 18 18');
+    svg.setAttribute('class', 'ring');
+    svg.setAttribute('aria-hidden', 'true');
+
+    const r = 6.5;
+    const c = 2 * Math.PI * r;
+    const clamped = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+
+    const track = root.document.createElementNS(ns, 'circle');
+    track.setAttribute('cx', '9');
+    track.setAttribute('cy', '9');
+    track.setAttribute('r', String(r));
+    track.setAttribute('class', 'ring-track');
+
+    const fill = root.document.createElementNS(ns, 'circle');
+    fill.setAttribute('cx', '9');
+    fill.setAttribute('cy', '9');
+    fill.setAttribute('r', String(r));
+    fill.setAttribute('class', `ring-fill is-${level || 'normal'}`);
+    fill.setAttribute('stroke-dasharray', `${c.toFixed(2)} ${c.toFixed(2)}`);
+    fill.setAttribute('stroke-dashoffset', (c * (1 - clamped / 100)).toFixed(2));
+    fill.setAttribute('transform', 'rotate(-90 9 9)');
+
+    svg.append(track, fill);
+    return svg;
+  }
+
+  const SHADOW_CSS = `
+    :host {
+      display: inline-flex;
+      align-items: center;
+      position: relative;
+      flex-shrink: 0;
+      margin: 0 6px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      z-index: 20;
+    }
+    .tl-root {
+      --tl-bg: rgba(255, 255, 255, 0.88);
+      --tl-pop-bg: #ffffff;
+      --tl-fg: #18181b;
+      --tl-muted: #71717a;
+      --tl-border: rgba(24, 24, 27, 0.12);
+      --tl-soft: rgba(24, 24, 27, 0.05);
+      --tl-accent: #2563eb;
+      --tl-ok: #10b981;
+      --tl-warn: #d97706;
+      --tl-crit: #dc2626;
+      --tl-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      color: var(--tl-fg);
+    }
+    .tl-root[data-theme="dark"] {
+      --tl-bg: rgba(30, 32, 38, 0.88);
+      --tl-pop-bg: #1e2026;
+      --tl-fg: #e4e4e7;
+      --tl-muted: #a1a1aa;
+      --tl-border: rgba(255, 255, 255, 0.13);
+      --tl-soft: rgba(255, 255, 255, 0.07);
+      --tl-accent: #60a5fa;
+      --tl-ok: #34d399;
+      --tl-warn: #fbbf24;
+      --tl-crit: #f87171;
+      --tl-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .tl-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--tl-border);
+      background: var(--tl-bg);
+      color: var(--tl-fg);
+      font-size: 11px;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .tl-pill:hover, .tl-pill.is-open {
+      border-color: var(--tl-accent);
+    }
+    .tl-seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .tl-sep {
+      width: 1px;
+      height: 10px;
+      background: var(--tl-border);
+    }
+    .tl-muted {
+      color: var(--tl-muted);
+    }
+    .is-warn { color: var(--tl-warn); font-weight: 600; }
+    .is-critical { color: var(--tl-crit); font-weight: 650; }
+    .ring { width: 14px; height: 14px; flex-shrink: 0; }
+    .ring-track { fill: none; stroke: var(--tl-border); stroke-width: 2.2; }
+    .ring-fill { fill: none; stroke-width: 2.2; stroke-linecap: round; transition: stroke-dashoffset 0.25s ease; }
+    .ring-fill.is-normal { stroke: var(--tl-ok); }
+    .ring-fill.is-warn { stroke: var(--tl-warn); }
+    .ring-fill.is-critical { stroke: var(--tl-crit); }
+    .tl-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      width: 292px;
+      max-width: calc(100vw - 24px);
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--tl-border);
+      background: var(--tl-pop-bg);
+      color: var(--tl-fg);
+      box-shadow: var(--tl-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .tl-popover.hidden { display: none; }
+    .tl-pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tl-pop-model {
+      font-weight: 650;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tl-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--tl-soft);
+      border: 1px solid var(--tl-border);
+      color: var(--tl-muted);
+      flex-shrink: 0;
+    }
+    .tl-tag.is-running {
+      color: var(--tl-ok);
+      border-color: color-mix(in srgb, var(--tl-ok) 45%, transparent);
+    }
+    .tl-box {
+      padding: 7px 8px;
+      border-radius: 7px;
+      background: var(--tl-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tl-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .tl-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--tl-border);
+      overflow: hidden;
+    }
+    .tl-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--tl-ok);
+    }
+    .tl-bar-fill.is-warn { background: var(--tl-warn); }
+    .tl-bar-fill.is-critical { background: var(--tl-crit); }
+    .tl-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .tl-kv {
+      padding: 5px 7px;
+      border-radius: 6px;
+      background: var(--tl-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .tl-k { font-size: 10px; color: var(--tl-muted); }
+    .tl-v { font-size: 11.5px; font-weight: 600; }
+    .tl-actions {
+      display: flex;
+      gap: 6px;
+      justify-content: flex-end;
+      padding-top: 2px;
+    }
+    .tl-btn {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--tl-border);
+      background: var(--tl-soft);
+      color: var(--tl-fg);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tl-btn:hover { border-color: var(--tl-accent); }
+    .tl-btn-compact {
+      border-color: color-mix(in srgb, var(--tl-warn) 55%, transparent);
+      color: var(--tl-warn);
+      background: color-mix(in srgb, var(--tl-warn) 12%, transparent);
+    }
+    .tl-btn-compact.is-critical {
+      border-color: color-mix(in srgb, var(--tl-crit) 60%, transparent);
+      color: var(--tl-crit);
+      background: color-mix(in srgb, var(--tl-crit) 14%, transparent);
+    }
+  `;
+
+  function createBridgeCaller(win) {
+    const pending = new Map();
+    let seq = 1;
+
+    win.__tokenLensResolve = (reqId, payload) => {
+      const entry = pending.get(reqId);
+      if (!entry) return;
+      pending.delete(reqId);
+      win.clearTimeout(entry.timer);
+      entry.resolve(payload);
+    };
+
+    return {
+      call(payload) {
+        if (typeof win.__tokenLensCall !== 'function') {
+          return Promise.reject(new Error('bridge_unavailable'));
+        }
+        const reqId = `tl_${seq++}_${Date.now().toString(36)}`;
+        return new Promise((resolve, reject) => {
+          const timer = win.setTimeout(() => {
+            pending.delete(reqId);
+            reject(new Error('bridge_timeout'));
+          }, CALL_TIMEOUT_MS);
+          pending.set(reqId, { resolve, reject, timer });
+          try {
+            win.__tokenLensCall(JSON.stringify({ reqId, ...payload }));
+          } catch (err) {
+            win.clearTimeout(timer);
+            pending.delete(reqId);
+            reject(err);
+          }
+        });
+      },
+      dispose() {
+        for (const entry of pending.values()) {
+          win.clearTimeout(entry.timer);
+          entry.reject(new Error('bridge_disposed'));
+        }
+        pending.clear();
+      },
+    };
+  }
+
+  function mountRuntime(win) {
+    if (win.__tokenLensInlineInstalled) return;
+    win.__tokenLensInlineInstalled = true;
+
+    const doc = win.document;
+    const bridge = createBridgeCaller(win);
+    let hostEl = null;
+    let shadowRoot = null;
+    let rootWrap = null;
+    let pillEl = null;
+    let popEl = null;
+    let composerRootEl = null;
+    let toolbarEl = null;
+    let toolbarWidth = 720;
+    let resizeObs = null;
+    let mutationObs = null;
+    let pollTimer = null;
+    let countdownTimer = null;
+    let hoverOpenTimer = null;
+    let hoverCloseTimer = null;
+    let mutationDebounceTimer = null;
+    let countdownTargets = [];
+    let pinned = false;
+    let hoverOpen = false;
+    let failCount = 0;
+    let lastState = null;
+    let lastPrefs = null;
+    let lastCascadeId = null;
+    let lastComposerModel = null;
+    let fetching = false;
+    let disposed = false;
+
+    function clearHoverTimers() {
+      win.clearTimeout(hoverOpenTimer);
+      win.clearTimeout(hoverCloseTimer);
+    }
+
+    function updatePopoverCountdowns() {
+      for (const item of countdownTargets) {
+        const b = item.bucket;
+        const dict = item.dict;
+        const pctText = b.remainingPct !== null ? `${b.remainingPct.toFixed(1)}%` : '—';
+        const cd = b.isIdleFull ? dict.popQuotaFull : formatCountdown(b.resetTime, b.resetsInSec);
+        item.span.textContent = cd ? `${pctText} · ${cd}${b.isIdleFull ? '' : ` ${dict.popResetIn}`}` : pctText;
+      }
+    }
+
+    function syncPopoverVisibility() {
+      if (!popEl || !pillEl) return;
+      const open = pinned || hoverOpen;
+      popEl.classList.toggle('hidden', !open);
+      pillEl.classList.toggle('is-open', open);
+      if (open) {
+        renderPopover();
+        if (!countdownTimer) {
+          countdownTimer = win.setInterval(() => {
+            if (pinned || hoverOpen) updatePopoverCountdowns();
+          }, 1000);
+        }
+      } else if (countdownTimer) {
+        win.clearInterval(countdownTimer);
+        countdownTimer = null;
+        countdownTargets = [];
+      }
+    }
+
+    function closePopover() {
+      pinned = false;
+      hoverOpen = false;
+      syncPopoverVisibility();
+    }
+
+    function ensureShadowMounted() {
+      if (hostEl && doc.contains(hostEl) && toolbarEl && doc.contains(toolbarEl)) {
+        return true;
+      }
+      const mount = findComposerMountPoint(doc);
+      if (!mount) return false;
+
+      toolbarEl = mount.toolbar;
+      composerRootEl = mount.composerRoot;
+
+      if (!hostEl) {
+        hostEl = doc.createElement('div');
+        hostEl.id = HOST_ID;
+        hostEl.setAttribute('data-ag-no-i18n', 'true');
+        hostEl.setAttribute('translate', 'no');
+        shadowRoot = hostEl.attachShadow({ mode: 'open' });
+
+        const style = doc.createElement('style');
+        style.textContent = SHADOW_CSS;
+
+        rootWrap = doc.createElement('div');
+        rootWrap.className = 'tl-root';
+
+        pillEl = doc.createElement('div');
+        pillEl.className = 'tl-pill';
+        pillEl.setAttribute('role', 'button');
+        pillEl.setAttribute('tabindex', '0');
+
+        popEl = doc.createElement('div');
+        popEl.className = 'tl-popover hidden';
+
+        rootWrap.append(pillEl, popEl);
+        shadowRoot.append(style, rootWrap);
+
+        pillEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          clearHoverTimers();
+          pinned = !pinned;
+          if (!pinned) hoverOpen = false;
+          syncPopoverVisibility();
+        });
+        pillEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            pillEl.click();
+          }
+        });
+        rootWrap.addEventListener('mouseenter', () => {
+          win.clearTimeout(hoverCloseTimer);
+          if (!pinned && !hoverOpen) {
+            hoverOpenTimer = win.setTimeout(() => {
+              hoverOpen = true;
+              syncPopoverVisibility();
+            }, 180);
+          }
+        });
+        rootWrap.addEventListener('mouseleave', () => {
+          win.clearTimeout(hoverOpenTimer);
+          if (!pinned && hoverOpen) {
+            hoverCloseTimer = win.setTimeout(() => {
+              hoverOpen = false;
+              syncPopoverVisibility();
+            }, 220);
+          }
+        });
+      }
+
+      if (mount.insertBeforeNode && mount.insertBeforeNode.parentElement === toolbarEl) {
+        toolbarEl.insertBefore(hostEl, mount.insertBeforeNode);
+      } else {
+        toolbarEl.appendChild(hostEl);
+      }
+
+      if (typeof win.ResizeObserver === 'function') {
+        resizeObs?.disconnect();
+        resizeObs = new win.ResizeObserver((entries) => {
+          const w = entries?.[0]?.contentRect?.width || toolbarEl?.clientWidth || 720;
+          toolbarWidth = w;
+          renderAll();
+        });
+        resizeObs.observe(toolbarEl);
+      } else {
+        toolbarWidth = toolbarEl.clientWidth || 720;
+      }
+
+      return true;
+    }
+
+    function el(tag, className, text) {
+      const node = doc.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    function renderAll() {
+      if (!hostEl || !rootWrap || !pillEl) return;
+      const prefs = lastPrefs || lastState?.preferences;
+      if (prefs?.inlineStatus?.enabled === false) {
+        hostEl.style.display = 'none';
+        closePopover();
+        resizeObs?.disconnect();
+        win.clearTimeout(pollTimer);
+        return;
+      }
+      if (!prefs?.inlineStatus?.enabled || failCount >= 2 || !lastState?.ok) {
+        hostEl.style.display = 'none';
+        closePopover();
+        return;
+      }
+
+      const lang = prefs.lang === 'en' ? 'en' : 'zh-CN';
+      const dict = I18N[lang] || I18N['zh-CN'];
+      const theme = detectTheme(doc, win, lastState.hostTheme);
+      rootWrap.setAttribute('data-theme', theme);
+
+      const flags = computeCollapseFlags(toolbarWidth, prefs.inlineStatus);
+      const m = lastState.hasConversation ? lastState.metrics : null;
+      const q = lastState.quota;
+      const segments = [];
+
+      if (m && flags.rate && m.latestRate !== null) {
+        const prefix = m.isEstimatedRate ? '~' : '';
+        segments.push(el('span', 'tl-seg', `${prefix}${m.latestRate.toFixed(1)} ${dict.rateUnit}`));
+      }
+      if (m && flags.cache && m.cacheHitRate !== null) {
+        segments.push(el('span', 'tl-seg', `${dict.cachePrefix} ${(m.cacheHitRate * 100).toFixed(1)}%`));
+      }
+      if (m && flags.context && m.usedPercent !== null) {
+        const seg = el('span', 'tl-seg');
+        seg.appendChild(createSvgRing(m.usedPercent, m.alertLevel));
+        const pctNode = el('span', m.alertLevel !== 'normal' ? `is-${m.alertLevel}` : '', `${Math.round(m.usedPercent)}%`);
+        seg.appendChild(pctNode);
+        segments.push(seg);
+      }
+      if (flags.quota && q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
+        const seg = el('span', 'tl-seg');
+        const list = flags.compactQuota ? q.buckets.slice(0, 1) : q.buckets;
+        list.forEach((b, idx) => {
+          if (idx > 0) seg.appendChild(el('span', 'tl-muted', '·'));
+          const lbl = b.window === '5h' ? dict.win5h : b.window === 'weekly' ? dict.winWeekly : b.displayName;
+          const pctText = b.remainingPct !== null ? `${Math.round(b.remainingPct)}%` : '--';
+          const cls = b.alertLevel !== 'normal' ? `is-${b.alertLevel}` : '';
+          seg.appendChild(el('span', cls, `${lbl} ${pctText}`));
+        });
+        segments.push(seg);
+      }
+
+      if (segments.length === 0) {
+        hostEl.style.display = 'none';
+        return;
+      }
+
+      hostEl.style.display = 'inline-flex';
+      pillEl.replaceChildren();
+      segments.forEach((seg, idx) => {
+        if (idx > 0) pillEl.appendChild(el('span', 'tl-sep'));
+        pillEl.appendChild(seg);
+      });
+
+      if (pinned || hoverOpen) {
+        renderPopover();
+      }
+    }
+
+    function renderPopover() {
+      if (!popEl || !lastState) return;
+      const prefs = lastPrefs || lastState.preferences || {};
+      const lang = prefs.lang === 'en' ? 'en' : 'zh-CN';
+      const dict = I18N[lang] || I18N['zh-CN'];
+      const m = lastState.hasConversation ? lastState.metrics : null;
+      const q = lastState.quota;
+
+      popEl.replaceChildren();
+      countdownTargets = [];
+
+      const head = el('div', 'tl-pop-head');
+      const modelName = m?.model || lastState.composerModel || q?.activeGroupName || 'Token Lens';
+      head.appendChild(el('span', 'tl-pop-model', modelName));
+      const statusText = m?.isRunning ? dict.statusRunning : m?.source === 'transcript' ? dict.statusTranscript : dict.statusRpc;
+      head.appendChild(el('span', `tl-tag ${m?.isRunning ? 'is-running' : ''}`, statusText));
+      popEl.appendChild(head);
+
+      if (m) {
+        const ctxBox = el('div', 'tl-box');
+        const ctxRow = el('div', 'tl-row');
+        ctxRow.appendChild(el('span', 'tl-muted', dict.popCtx));
+        const pctStr = m.usedPercent !== null ? ` (${m.usedPercent.toFixed(1)}%)` : '';
+        const valCls = m.alertLevel !== 'normal' ? `is-${m.alertLevel}` : '';
+        const ctxValSpan = el('span', valCls, `${m.usedText} / ${m.maxText}${pctStr}`);
+        const exactParts = [m.usedExactTitle, m.maxExactTitle].filter(Boolean);
+        if (exactParts.length > 0) ctxValSpan.title = exactParts.join(' / ');
+        ctxRow.appendChild(ctxValSpan);
+        const bar = el('div', 'tl-bar');
+        const fill = el('div', `tl-bar-fill is-${m.alertLevel || 'normal'}`);
+        fill.style.width = `${Math.max(0, Math.min(100, m.usedPercent || 0))}%`;
+        bar.appendChild(fill);
+        ctxBox.append(ctxRow, bar);
+        popEl.appendChild(ctxBox);
+
+        const grid = el('div', 'tl-grid');
+        const addKv = (k, v, titleText = '') => {
+          const box = el('div', 'tl-kv');
+          const valNode = el('span', 'tl-v', v);
+          if (titleText) valNode.title = titleText;
+          box.append(el('span', 'tl-k', k), valNode);
+          grid.appendChild(box);
+        };
+        addKv(dict.popRate, m.latestRate !== null ? `${m.isEstimatedRate ? '~' : ''}${m.latestRate.toFixed(1)} ${dict.rateUnit}` : '—');
+        const ttftLast = m.latestTtftSec !== null ? `${m.latestTtftSec.toFixed(2)}s` : '—';
+        const ttftAvg = m.avgTtftSec !== null ? `${m.avgTtftSec.toFixed(2)}s` : '—';
+        addKv(dict.popTtft, `${ttftLast} / ${ttftAvg}`);
+        const cAll = m.cacheHitRate !== null ? `${(m.cacheHitRate * 100).toFixed(1)}%` : '—';
+        const cLast = m.latestCacheHitRate !== null ? `${(m.latestCacheHitRate * 100).toFixed(1)}%` : '—';
+        addKv(dict.popCache, `${cAll} / ${cLast}`);
+        addKv(`${dict.popSubagents} (${m.subagentCount})`, m.subagentsText || '0', m.subagentsTitle || '');
+        popEl.appendChild(grid);
+      } else {
+        popEl.appendChild(el('div', 'tl-box tl-muted', dict.emptyConvHint));
+      }
+
+      if (q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
+        const qBox = el('div', 'tl-box');
+        const qHead = el('div', 'tl-row');
+        qHead.append(el('span', 'tl-muted', `${dict.popQuota}: ${q.activeGroupName || ''}`));
+        qBox.appendChild(qHead);
+
+        for (const b of q.buckets) {
+          const row = el('div', 'tl-row');
+          const bName = b.window === '5h' ? dict.popQuota5h : b.window === 'weekly' ? dict.popQuotaWeekly : b.displayName;
+          const leftSpan = el('span', '', bName);
+          const pctText = b.remainingPct !== null ? `${b.remainingPct.toFixed(1)}%` : '—';
+          const cd = b.isIdleFull ? dict.popQuotaFull : formatCountdown(b.resetTime, b.resetsInSec);
+          const rightText = cd ? `${pctText} · ${cd}${b.isIdleFull ? '' : ` ${dict.popResetIn}`}` : pctText;
+          const rightSpan = el('span', b.alertLevel !== 'normal' ? `is-${b.alertLevel}` : '', rightText);
+          countdownTargets.push({ span: rightSpan, bucket: b, dict });
+          row.append(leftSpan, rightSpan);
+
+          const bar = el('div', 'tl-bar');
+          const fill = el('div', `tl-bar-fill is-${b.alertLevel || 'normal'}`);
+          fill.style.width = `${Math.max(0, Math.min(100, b.remainingPct ?? 0))}%`;
+          bar.appendChild(fill);
+          qBox.append(row, bar);
+        }
+        popEl.appendChild(qBox);
+      }
+
+      const warnAt = Number.isFinite(Number(prefs.warnAt)) ? Number(prefs.warnAt) : 70;
+      const showCompact = Boolean(m && m.usedPercent !== null && m.usedPercent >= warnAt);
+      const hostTrigger = findHostAuxPaneTrigger(doc);
+
+      if (showCompact || hostTrigger) {
+        const actions = el('div', 'tl-actions');
+        if (showCompact) {
+          const compactBtn = el(
+            'button',
+            `tl-btn tl-btn-compact ${m.alertLevel === 'critical' ? 'is-critical' : ''}`,
+            dict.btnCompact,
+          );
+          compactBtn.type = 'button';
+          compactBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const inputEl = composerRootEl?.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]');
+            if (inputEl) {
+              fillComposerText(inputEl, '/compact');
+            }
+            closePopover();
+          });
+          actions.appendChild(compactBtn);
+        }
+        if (hostTrigger) {
+          const openBtn = el('button', 'tl-btn', dict.btnOpenPanel);
+          openBtn.type = 'button';
+          openBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hostTrigger.click();
+            closePopover();
+          });
+          actions.appendChild(openBtn);
+        }
+        popEl.appendChild(actions);
+      }
+    }
+
+    win.__tokenLensNotifyPrefs = (nextPrefs) => {
+      if (disposed) return;
+      if (nextPrefs && typeof nextPrefs === 'object') {
+        lastPrefs = nextPrefs;
+        renderAll();
+      }
+      if (nextPrefs?.inlineStatus?.enabled !== false) {
+        void pullOnce();
+      }
+    };
+
+    function schedulePoll(delayMs) {
+      if (disposed) return;
+      win.clearTimeout(pollTimer);
+      if (lastPrefs?.inlineStatus?.enabled === false) return;
+      pollTimer = win.setTimeout(() => void pullOnce(), delayMs);
+    }
+
+    async function pullOnce() {
+      if (disposed || fetching) return;
+      if (lastPrefs?.inlineStatus?.enabled === false) return;
+      fetching = true;
+      try {
+        const mounted = ensureShadowMounted();
+        if (!mounted) {
+          schedulePoll(3000);
+          return;
+        }
+        const cascadeId = extractCascadeIdFromDom(doc, win.location, composerRootEl);
+        const composerModel = extractComposerModel(composerRootEl);
+        lastCascadeId = cascadeId;
+        lastComposerModel = composerModel;
+
+        const data = await bridge.call({
+          action: 'getInlineState',
+          cascadeId: cascadeId || '',
+          composerModel: composerModel || '',
+        });
+
+        failCount = 0;
+        lastState = data;
+        if (data?.preferences) lastPrefs = data.preferences;
+        renderAll();
+
+        const hidden = doc.visibilityState === 'hidden';
+        const running = Boolean(data?.metrics?.isRunning);
+        schedulePoll(hidden ? 10000 : running ? 1800 : 5000);
+      } catch {
+        failCount++;
+        renderAll();
+        schedulePoll(failCount >= 2 ? 12000 : 4000);
+      } finally {
+        fetching = false;
+      }
+    }
+
+    const onDocClick = (e) => {
+      if (pinned && hostEl && e.target !== hostEl && !hostEl.contains(e.target)) {
+        closePopover();
+      }
+    };
+    const onDocKeydown = (e) => {
+      if (e.key === 'Escape' && (pinned || hoverOpen)) {
+        closePopover();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === 'visible') void pullOnce();
+    };
+    const destroy = () => {
+      if (disposed) return;
+      disposed = true;
+      clearHoverTimers();
+      win.clearTimeout(pollTimer);
+      win.clearTimeout(mutationDebounceTimer);
+      win.clearInterval(countdownTimer);
+      resizeObs?.disconnect();
+      mutationObs?.disconnect();
+      doc.removeEventListener('click', onDocClick);
+      doc.removeEventListener('keydown', onDocKeydown);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
+      win.removeEventListener('beforeunload', destroy);
+      bridge.dispose();
+      hostEl?.remove();
+      win.__tokenLensInlineInstalled = false;
+    };
+
+    doc.addEventListener('click', onDocClick);
+    doc.addEventListener('keydown', onDocKeydown);
+    doc.addEventListener('visibilitychange', onVisibilityChange);
+    win.addEventListener?.('beforeunload', destroy);
+
+    if (typeof win.MutationObserver === 'function' && doc.body) {
+      mutationObs = new win.MutationObserver(() => {
+        if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+        win.clearTimeout(mutationDebounceTimer);
+        mutationDebounceTimer = win.setTimeout(() => {
+          const mounted = ensureShadowMounted();
+          if (!mounted) return;
+          const nextCascade = extractCascadeIdFromDom(doc, win.location, composerRootEl);
+          const nextModel = extractComposerModel(composerRootEl);
+          if (nextCascade !== lastCascadeId || nextModel !== lastComposerModel) {
+            void pullOnce();
+          }
+        }, 250);
+      });
+      mutationObs.observe(doc.body, { childList: true, subtree: true });
+    }
+
+    win.__tokenLensInlineDestroy = destroy;
+    void pullOnce();
+  }
+
+  root.__tokenLensInlineHelpers = {
+    cleanModelText,
+    extractCascadeIdFromLocation,
+    isExcludedSelectorChain,
+    computeCollapseFlags,
+    fillComposerText,
+    formatCountdown,
+    detectTheme,
+    findComposerMountPoint,
+    extractCascadeIdFromDom,
+    extractComposerModel,
+    mountRuntime,
+  };
+
+  if (root && root.document && typeof root.document.createElement === 'function') {
+    if (root.document.readyState === 'loading') {
+      root.document.addEventListener('DOMContentLoaded', () => mountRuntime(root));
+    } else {
+      mountRuntime(root);
+    }
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -155,6 +155,39 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
     assert.equal(patched.watchdog.channels[0].enabled, false);
     assert.equal(patched.watchdog.channels[0].url, 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-9876');
     assert.equal(patched.watchdog.channels[0].secret, 'my-secret-5678');
+
+    // Inline Composer Status Bar 偏好默认全部开启，支持局部更新与端口合法性校验
+    assert.deepEqual(init.inlineStatus, {
+      enabled: true,
+      showRate: true,
+      showCache: true,
+      showContext: true,
+      showQuota: true,
+      cdpPort: null,
+    });
+
+    const inlineUpdated = await store.update({
+      inlineStatus: { showCache: false, cdpPort: 9222 },
+    });
+    assert.equal(inlineUpdated.inlineStatus.enabled, true);
+    assert.equal(inlineUpdated.inlineStatus.showRate, true);
+    assert.equal(inlineUpdated.inlineStatus.showCache, false);
+    assert.equal(inlineUpdated.inlineStatus.showContext, true);
+    assert.equal(inlineUpdated.inlineStatus.showQuota, true);
+    assert.equal(inlineUpdated.inlineStatus.cdpPort, 9222);
+
+    const inlineCleared = await store.update({
+      inlineStatus: { enabled: false, cdpPort: null },
+    });
+    assert.equal(inlineCleared.inlineStatus.enabled, false);
+    assert.equal(inlineCleared.inlineStatus.showCache, false);
+    assert.equal(inlineCleared.inlineStatus.cdpPort, null);
+
+    const safeInline = normalizePreferences({
+      inlineStatus: { showRate: 'nope', cdpPort: 80 },
+    });
+    assert.equal(safeInline.inlineStatus.showRate, true);
+    assert.equal(safeInline.inlineStatus.cdpPort, null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

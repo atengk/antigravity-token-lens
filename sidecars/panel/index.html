@@ -93,6 +93,7 @@
       <div class="tl-settings-tabs" role="tablist">
         <button id="btn-settings-tab-context" class="tl-settings-tab is-active" data-settings-tab="context" type="button">上下文与阈值</button>
         <button id="btn-settings-tab-watchdog" class="tl-settings-tab" data-settings-tab="watchdog" type="button">可用性巡检与通知</button>
+        <button id="btn-settings-tab-inline" class="tl-settings-tab" data-settings-tab="inline" type="button">内嵌状态栏</button>
       </div>
       <div id="settings-pane-context" class="tl-settings-grid">
         <label class="tl-field">
@@ -218,6 +219,52 @@
           <span id="lbl-wd-deliveries" class="tl-card-title">最近告警与投递流水</span>
         </div>
         <div id="wd-delivery-list" class="tl-wd-deliveries"></div>
+      </div>
+
+      <div id="settings-pane-inline" class="tl-settings-grid hidden">
+        <div class="tl-wd-status-box">
+          <span id="inline-cdp-status" class="tl-wd-status-text">--</span>
+        </div>
+
+        <label class="tl-check-row">
+          <input id="input-inline-enabled" type="checkbox">
+          <span id="lbl-inline-enabled">启用主聊天输入框内嵌状态栏（需开启调试端口）</span>
+        </label>
+        <label class="tl-check-row">
+          <input id="input-inline-rate" type="checkbox">
+          <span id="lbl-inline-rate">常驻展示生成速率 (tok/s)</span>
+        </label>
+        <label class="tl-check-row">
+          <input id="input-inline-cache" type="checkbox">
+          <span id="lbl-inline-cache">常驻展示缓存命中率</span>
+        </label>
+        <label class="tl-check-row">
+          <input id="input-inline-context" type="checkbox">
+          <span id="lbl-inline-context">常驻展示上下文占用环形进度</span>
+        </label>
+        <label class="tl-check-row">
+          <input id="input-inline-quota" type="checkbox">
+          <span id="lbl-inline-quota">常驻展示当前模型配额 (5h / 周)</span>
+        </label>
+
+        <label class="tl-field">
+          <span id="lbl-inline-port">CDP 调试端口覆盖（可选）</span>
+          <input id="input-inline-port" type="number" min="1024" max="65535" placeholder="自动 (DevToolsActivePort / 9222)">
+        </label>
+
+        <div class="tl-inline-guide">
+          <div class="tl-wd-sec-head">
+            <span id="lbl-inline-guide" class="tl-card-title">Git Bash 启动引导</span>
+            <button id="btn-copy-cdp-cmd" class="tl-btn tl-btn-ghost" type="button">复制命令</button>
+          </div>
+          <code id="inline-cdp-cmd" class="tl-cdp-cmd">antigravity --remote-debugging-port=9222</code>
+          <div id="inline-cdp-hint" class="tl-wd-hint">未开启调试端口时自动静默降级为纯辅助面板模式；在 Git Bash 携带上述参数重启 Antigravity 即可自动挂载。</div>
+        </div>
+
+        <div id="inline-feedback" class="tl-wd-feedback hidden"></div>
+        <div class="tl-settings-foot">
+          <button id="btn-inline-save" class="tl-btn tl-btn-primary" type="button">保存内嵌栏配置</button>
+        </div>
       </div>
     </section>
 
