@@ -200,7 +200,12 @@ export class PanelService {
         ? await this.#quotaHistory.recordAndLoad(quotaPayload.groups)
         : {};
       const currentModel = model || modelKey ? { display: model, key: modelKey } : null;
-      return computeQuotaSnapshot({ quotaPayload, historyByBucket, currentModel });
+      const snapshot = computeQuotaSnapshot({ quotaPayload, historyByBucket, currentModel });
+      if (snapshot.available && typeof this.#lsClient.getAccountProfile === 'function') {
+        const account = await this.#lsClient.getAccountProfile(false).catch(() => null);
+        if (account) snapshot.account = account;
+      }
+      return snapshot;
     } catch (err) {
       return {
         available: false,
@@ -211,7 +216,27 @@ export class PanelService {
   }
 
   /**
-   * 获取指定周期（日/周/月/年）的全量 Token 用量统计，使用增量持久化账本避免全盘重扫。
+   * 获取脱敏后的本机 UI 账号概览标识（仅内存读取，绝不落盘或外发）。
+   *
+   * @return {Promise<object|null>}
+   */
+  async getAccountProfile() {
+    if (typeof this.#lsClient?.getAccountProfile !== 'function') return null;
+    return this.#lsClient.getAccountProfile(false).catch(() => null);
+  }
+
+  /**
+   * 获取在线模型目录（带长 TTL 缓存且失败自动降级空数组）。
+   *
+   * @return {Promise<Array<object>>}
+   */
+  async getModelCatalog() {
+    if (typeof this.#lsClient?.getModelCatalog !== 'function') return [];
+    return this.#lsClient.getModelCatalog().catch(() => []);
+  }
+
+  /**
+   * 获取指定周期（日/周/月/年/全部）的全量 Token 用量统计，使用增量持久化账本避免全盘重扫。
    *
    * @param {{ period?: string, targetKey?: string|null, force?: boolean }} [params] 查询参数
    * @return {Promise<object>}

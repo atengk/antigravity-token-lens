@@ -147,12 +147,14 @@
       convBackRoot: '← 回到当前宿主会话',
       convNoMatch: '未找到匹配会话',
       concurrentRunningSuffix: '后台运行中',
-      emptyViewStats: '查看日 / 周 / 月 / 年用量统计',
+      emptyViewStats: '查看日 / 周 / 月 / 年 / 全部用量统计',
       tabStats: '用量统计',
       statsDay: '日',
       statsWeek: '周',
       statsMonth: '月',
       statsYear: '年',
+      statsAll: '全部',
+      statsAllReset: '全期汇总',
       statsTotal: '周期总消耗',
       statsTurns: '轮调用',
       statsUncached: '未命中输入',
@@ -222,6 +224,7 @@
       wdKindTest: '测试',
       settingsTabInline: '内嵌状态栏',
       inlineEnabledLabel: '启用主聊天输入框内嵌状态栏（需开启调试端口）',
+      inlineEmptyOverviewLabel: '新对话空白画布展示概览看板（替代原生欢迎页）',
       inlineRateLabel: '常驻展示生成速率 (tok/s)',
       inlineUsageLabel: '常驻展示累计用量（当前会话 / 今日总计）',
       inlineContextLabel: '常驻展示上下文占用环形进度',
@@ -376,12 +379,14 @@
       convBackRoot: '← Return to host focus conversation',
       convNoMatch: 'No matching conversations',
       concurrentRunningSuffix: 'running',
-      emptyViewStats: 'View Daily / Weekly / Monthly / Yearly Stats',
+      emptyViewStats: 'View Daily / Weekly / Monthly / Yearly / All-Time Stats',
       tabStats: 'Usage Stats',
       statsDay: 'Day',
       statsWeek: 'Week',
       statsMonth: 'Month',
       statsYear: 'Year',
+      statsAll: 'All',
+      statsAllReset: 'All Time',
       statsTotal: 'Period Total',
       statsTurns: 'turns',
       statsUncached: 'Uncached In',
@@ -451,6 +456,7 @@
       wdKindTest: 'Test',
       settingsTabInline: 'Inline Bar',
       inlineEnabledLabel: 'Enable inline composer status bar (requires debug port)',
+      inlineEmptyOverviewLabel: 'Show overview canvas on new-chat empty screen',
       inlineRateLabel: 'Show streaming rate (tok/s)',
       inlineUsageLabel: 'Show cumulative usage (session / today total)',
       inlineContextLabel: 'Show context window progress ring',
@@ -647,6 +653,7 @@
     $('btn-settings-tab-watchdog').textContent = t('settingsTabWatchdog');
     $('btn-settings-tab-inline').textContent = t('settingsTabInline');
     $('lbl-inline-enabled').textContent = t('inlineEnabledLabel');
+    $('lbl-inline-empty-overview').textContent = t('inlineEmptyOverviewLabel');
     $('lbl-inline-rate').textContent = t('inlineRateLabel');
     $('lbl-inline-usage').textContent = t('inlineUsageLabel');
     $('lbl-inline-context').textContent = t('inlineContextLabel');
@@ -1041,6 +1048,7 @@
       { id: 'week', label: t('statsWeek') },
       { id: 'month', label: t('statsMonth') },
       { id: 'year', label: t('statsYear') },
+      { id: 'all', label: t('statsAll') },
     ];
     for (const p of periodOpts) {
       const btn = document.createElement('button');
@@ -1058,18 +1066,18 @@
 
     const controls = document.createElement('div');
     controls.className = 'tl-stats-controls';
-    if (stats?.availableKeys?.length) {
+    if (stats?.availableKeys?.length && !(stats.period === 'all' && stats.availableKeys.length <= 1)) {
       const sel = document.createElement('select');
       sel.className = 'tl-stats-select';
       for (const k of stats.availableKeys) {
         const opt = document.createElement('option');
         opt.value = k;
-        opt.textContent = k;
+        opt.textContent = k === 'all' ? t('statsAllReset') : k;
         opt.selected = k === stats.selectedKey;
         sel.appendChild(opt);
       }
       sel.addEventListener('change', () => {
-        state.statsTargetKey = sel.value || null;
+        state.statsTargetKey = sel.value && sel.value !== 'all' ? sel.value : null;
         void refreshStats(false);
       });
       controls.appendChild(sel);
@@ -1124,7 +1132,7 @@
         btn.className = `tl-stats-bar-btn${s.key === stats.selectedKey ? ' is-active' : ''}`;
         btn.title = `${s.key}: ${fmtStatCompact(s.totalTokens)} (${fmtStatTitle(s.totalTokens)} · ${s.turns} ${t('statsTurns')})`;
         btn.addEventListener('click', () => {
-          state.statsTargetKey = s.key;
+          state.statsTargetKey = stats.period === 'all' && state.statsTargetKey === s.key ? null : s.key;
           void refreshStats(false);
         });
 
@@ -1135,7 +1143,7 @@
 
         const lbl = document.createElement('span');
         lbl.className = 'tl-stats-bar-lbl';
-        lbl.textContent = formatPeriodBarLabel(s.key, stats.period);
+        lbl.textContent = formatPeriodBarLabel(s.key, stats.seriesPeriod || stats.period);
         btn.append(fill, lbl);
         bars.appendChild(btn);
       }
@@ -1588,12 +1596,33 @@
   }
 
   function renderQuotaAccountBar(quota) {
-    if (!quota.tier?.name && !quota.credits) return null;
+    const account = quota.account && typeof quota.account === 'object' ? quota.account : null;
+    const tierLabel = quota.tier?.name || account?.tierName || quota.credits?.planName || account?.planName || '';
+    if (!tierLabel && !quota.credits && !account?.name && !account?.emailMasked) return null;
+
     const bar = document.createElement('div');
     bar.className = 'tl-quota-account-bar';
-    const tierBadge = document.createElement('span');
-    tierBadge.className = 'tl-quota-tier-badge';
-    tierBadge.textContent = quota.tier?.name || quota.credits?.planName || 'Antigravity';
+
+    const ident = document.createElement('div');
+    ident.className = 'tl-quota-account-ident';
+    if (tierLabel || (!account?.name && !account?.emailMasked)) {
+      const tierBadge = document.createElement('span');
+      tierBadge.className = 'tl-quota-tier-badge';
+      tierBadge.textContent = tierLabel || 'Antigravity';
+      ident.appendChild(tierBadge);
+    }
+    if (account?.name) {
+      const nameEl = document.createElement('span');
+      nameEl.className = 'tl-quota-account-name';
+      nameEl.textContent = account.name;
+      ident.appendChild(nameEl);
+    }
+    if (account?.emailMasked) {
+      const emailEl = document.createElement('span');
+      emailEl.className = 'tl-quota-account-email';
+      emailEl.textContent = account.emailMasked;
+      ident.appendChild(emailEl);
+    }
 
     const credits = document.createElement('div');
     credits.className = 'tl-quota-credits';
@@ -1611,7 +1640,7 @@
       if (quota.credits.flowMonthly) f.title = fmtCreditTitle(quota.credits.flowMonthly);
       credits.appendChild(f);
     }
-    bar.append(tierBadge, credits);
+    bar.append(ident, credits);
     return bar;
   }
 
@@ -2875,6 +2904,7 @@
   function populateInlineForm(prefs) {
     const cfg = prefs?.inlineStatus || {};
     $('input-inline-enabled').checked = cfg.enabled !== false;
+    $('input-inline-empty-overview').checked = cfg.showEmptyOverview !== false;
     $('input-inline-rate').checked = cfg.showRate !== false;
     $('input-inline-usage').checked = cfg.showUsage !== false;
     $('input-inline-context').checked = cfg.showContext !== false;
@@ -2899,6 +2929,7 @@
     const payload = {
       inlineStatus: {
         enabled: $('input-inline-enabled').checked,
+        showEmptyOverview: $('input-inline-empty-overview').checked,
         showRate: $('input-inline-rate').checked,
         showUsage: $('input-inline-usage').checked,
         showContext: $('input-inline-context').checked,

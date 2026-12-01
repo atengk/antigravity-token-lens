@@ -12,7 +12,12 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-11-30-4';
+  const SCRIPT_VERSION = '2026-12-01-10';
+  const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
+  const PREHIDE_FAILSAFE_MS = 1600;
+  const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';
+  const HOME_ACTIVE_MSG_RE =
+    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i]';
   const CALL_TIMEOUT_MS = 3500;
 
   const I18N = {
@@ -677,11 +682,62 @@
     let hoverOpen = false;
     let failCount = 0;
     let lastState = null;
+    let lastEmptyOverviewState = null;
     let lastPrefs = null;
     let lastCascadeId = null;
     let lastComposerModel = null;
+    let prehideFailsafeTimer = null;
     let fetching = false;
+    let repullRequested = false;
     let disposed = false;
+
+    const readPrehideFlag = () => {
+      try {
+        return win.sessionStorage?.getItem?.(PREHIDE_FLAG_KEY) ?? null;
+      } catch {
+        return null;
+      }
+    };
+
+    const writePrehideFlag = (enabled) => {
+      try {
+        win.sessionStorage?.setItem?.(PREHIDE_FLAG_KEY, enabled ? '1' : '0');
+      } catch {
+        // 忽略受限存储上下文
+      }
+    };
+
+    const armPrehide = (active) => {
+      win.clearTimeout(prehideFailsafeTimer);
+      if (active) {
+        root.__tokenLensOverview?.setPrehide?.(doc, true);
+        prehideFailsafeTimer = win.setTimeout(() => {
+          root.__tokenLensOverview?.setPrehide?.(doc, false);
+        }, PREHIDE_FAILSAFE_MS);
+      } else {
+        root.__tokenLensOverview?.setPrehide?.(doc, false);
+      }
+    };
+
+    const overviewCtrl =
+      root.__tokenLensOverview?.createOverviewController?.({
+        doc,
+        win,
+        detectTheme,
+        formatCountdown,
+        findHostAuxPaneTrigger,
+        onQueryChange: () => {
+          if (fetching) {
+            repullRequested = true;
+            return;
+          }
+          void pullOnce();
+        },
+      }) || null;
+
+    if (readPrehideFlag() !== '0') {
+      armPrehide(true);
+    }
 
     function clearHoverTimers() {
       win.clearTimeout(hoverOpenTimer);
@@ -824,6 +880,7 @@
       if (prefs?.inlineStatus?.enabled === false) {
         hostEl.style.display = 'none';
         closePopover();
+        overviewCtrl?.destroy();
         resizeObs?.disconnect();
         win.clearTimeout(pollTimer);
         return;
@@ -831,6 +888,7 @@
       if (!prefs?.inlineStatus?.enabled || failCount >= 2 || !lastState?.ok) {
         hostEl.style.display = 'none';
         closePopover();
+        overviewCtrl?.destroy();
         return;
       }
 
@@ -915,14 +973,31 @@
 
       if (segments.length === 0) {
         hostEl.style.display = 'none';
-        return;
+      } else {
+        hostEl.style.display = 'inline-flex';
+        pillEl.replaceChildren();
+        segments.forEach((seg, idx) => {
+          if (idx > 0) pillEl.appendChild(el('span', 'tl-dot', '·'));
+          pillEl.appendChild(seg);
+        });
       }
 
-      hostEl.style.display = 'inline-flex';
-      pillEl.replaceChildren();
-      segments.forEach((seg, idx) => {
-        if (idx > 0) pillEl.appendChild(el('span', 'tl-dot', '·'));
-        pillEl.appendChild(seg);
+      const ovWanted = prefs?.inlineStatus?.enabled !== false && prefs?.inlineStatus?.showEmptyOverview !== false;
+      if (prefs) writePrehideFlag(ovWanted);
+
+      if (lastState?.ok && !lastState.hasConversation && lastState.overview) {
+        lastEmptyOverviewState = lastState;
+      }
+
+      if (!ovWanted || lastState?.hasConversation || failCount >= 2) {
+        armPrehide(false);
+      }
+
+      overviewCtrl?.sync({
+        state: lastState,
+        prefs,
+        failCount,
+        composerRoot: composerRootEl,
       });
 
       if (pinned || hoverOpen) {
@@ -1090,11 +1165,14 @@
         const composerModel = extractComposerModel(composerRootEl);
         lastCascadeId = cascadeId;
         lastComposerModel = composerModel;
+        const ovQuery = overviewCtrl?.getQuery?.() || { period: 'day', targetKey: null };
 
         const data = await bridge.call({
           action: 'getInlineState',
           cascadeId: cascadeId || '',
           composerModel: composerModel || '',
+          statsPeriod: ovQuery.period || 'day',
+          statsTargetKey: ovQuery.targetKey || '',
         });
 
         failCount = 0;
@@ -1111,6 +1189,10 @@
         schedulePoll(failCount >= 2 ? 12000 : 4000);
       } finally {
         fetching = false;
+        if (repullRequested && !disposed) {
+          repullRequested = false;
+          void pullOnce();
+        }
       }
     }
 
@@ -1127,9 +1209,45 @@
     const onVisibilityChange = () => {
       if (doc.visibilityState === 'visible') void pullOnce();
     };
+    function tryImmediateOverviewSync() {
+      if (disposed || failCount >= 2) return;
+      const effPrefs = lastPrefs || lastState?.preferences;
+      const ovWanted = effPrefs
+        ? effPrefs.inlineStatus?.enabled !== false && effPrefs.inlineStatus?.showEmptyOverview !== false
+        : readPrehideFlag() !== '0';
+      if (!ovWanted) return;
+
+      const hasMsgs = Boolean(doc.querySelector?.(HOME_ACTIVE_MSG_RE));
+      if (hasMsgs) {
+        armPrehide(false);
+        overviewCtrl?.destroy();
+        return;
+      }
+
+      const hasWelcome = Boolean(doc.querySelector?.(HOME_WELCOME_RE));
+      if (!hasWelcome) return;
+
+      ensureShadowMounted();
+      if (composerRootEl && lastEmptyOverviewState) {
+        const nextModel = extractComposerModel(composerRootEl);
+        const optimisticState = nextModel && nextModel !== lastEmptyOverviewState.composerModel
+          ? { ...lastEmptyOverviewState, composerModel: nextModel }
+          : lastEmptyOverviewState;
+        const ok = overviewCtrl?.sync({
+          state: optimisticState,
+          prefs: effPrefs || lastEmptyOverviewState.preferences,
+          failCount: 0,
+          composerRoot: composerRootEl,
+        });
+        if (ok) return;
+      }
+      armPrehide(true);
+    }
+
     const destroy = () => {
       if (disposed) return;
       disposed = true;
+      armPrehide(false);
       clearHoverTimers();
       win.clearTimeout(pollTimer);
       win.clearTimeout(mutationDebounceTimer);
@@ -1141,6 +1259,7 @@
       doc.removeEventListener('visibilitychange', onVisibilityChange);
       win.removeEventListener('beforeunload', destroy);
       bridge.dispose();
+      overviewCtrl?.destroy();
       hostEl?.remove();
       win.__tokenLensInlineInstalled = false;
     };
@@ -1153,6 +1272,7 @@
     if (typeof win.MutationObserver === 'function' && doc.body) {
       mutationObs = new win.MutationObserver(() => {
         if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+        tryImmediateOverviewSync();
         win.clearTimeout(mutationDebounceTimer);
         mutationDebounceTimer = win.setTimeout(() => {
           const mounted = ensureShadowMounted();
@@ -1160,14 +1280,23 @@
           const nextCascade = extractCascadeIdFromDom(doc, win.location, composerRootEl);
           const nextModel = extractComposerModel(composerRootEl);
           if (nextCascade !== lastCascadeId || nextModel !== lastComposerModel) {
+            if (nextCascade) overviewCtrl?.destroy();
             void pullOnce();
+          } else if (lastState && !lastState.hasConversation) {
+            overviewCtrl?.sync({
+              state: lastState,
+              prefs: lastPrefs || lastState.preferences,
+              failCount,
+              composerRoot: composerRootEl,
+            });
           }
-        }, 250);
+        }, 45);
       });
       mutationObs.observe(doc.body, { childList: true, subtree: true });
     }
 
     win.__tokenLensInlineDestroy = destroy;
+    tryImmediateOverviewSync();
     void pullOnce();
   }
 
@@ -1188,6 +1317,13 @@
 
   if (root && root.document && typeof root.document.createElement === 'function') {
     if (root.document.readyState === 'loading') {
+      try {
+        if (root.sessionStorage?.getItem?.(PREHIDE_FLAG_KEY) !== '0') {
+          root.__tokenLensOverview?.setPrehide?.(root.document, true);
+        }
+      } catch {
+        // 忽略受限存储上下文
+      }
       root.document.addEventListener('DOMContentLoaded', () => mountRuntime(root));
     } else {
       mountRuntime(root);

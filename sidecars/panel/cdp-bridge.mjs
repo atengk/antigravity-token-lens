@@ -5,11 +5,12 @@
  * @since 2026-11-30
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CdpClient, discoverCdpTargets } from './cdp-client.mjs';
+import { resolvePreChatContextEstimate } from './metrics.mjs';
 import { DEFAULT_INLINE_STATUS_PREFERENCES } from './store.mjs';
 import { CONVERSATION_ID_RE } from './transcript.mjs';
 
@@ -19,6 +20,8 @@ const { fmtCompact, fmtCompactTitle } = require('./units.cjs');
 
 const DEFAULT_RECONCILE_MS = 5000;
 const BINDING_NAME = '__tokenLensCall';
+const VALID_STATS_PERIODS = new Set(['day', 'week', 'month', 'year', 'all']);
+const TARGET_KEY_RE = /^[0-9A-Za-z-]{1,32}$/;
 
 function sanitizeInlinePreferences(preferences = {}) {
   const inline = {
@@ -32,6 +35,7 @@ function sanitizeInlinePreferences(preferences = {}) {
     criticalAt: Number.isFinite(Number(preferences?.criticalAt)) ? Number(preferences.criticalAt) : 85,
     inlineStatus: {
       enabled: inline.enabled !== false,
+      showEmptyOverview: inline.showEmptyOverview !== false,
       showRate: inline.showRate !== false,
       showUsage: inline.showUsage !== false,
       showContext: inline.showContext !== false,
@@ -41,24 +45,42 @@ function sanitizeInlinePreferences(preferences = {}) {
   };
 }
 
-function buildCompactQuotaSummary(quota) {
-  if (!quota?.available || !Array.isArray(quota.groups) || quota.groups.length === 0) {
-    return {
-      available: false,
-      activeGroupName: null,
-      activeMatchKind: 'none',
-      alertLevel: 'normal',
-      updatedAt: null,
-      buckets: [],
-    };
+function summarizeGroupModels(models = []) {
+  const names = [];
+  const seen = new Set();
+  for (const m of Array.isArray(models) ? models : []) {
+    const raw = String(m?.display || m?.modelId || '').trim();
+    if (!raw) continue;
+    const base = raw.replace(/\s*\([^)]*\)\s*$/g, '').trim();
+    if (!base || seen.has(base)) continue;
+    seen.add(base);
+    names.push(base);
+    if (names.length >= 4) break;
   }
+  return names.join(' / ');
+}
 
-  const activeGroup =
-    (Number.isInteger(quota.activeGroupIndex) && quota.groups[quota.activeGroupIndex]) ||
-    quota.groups.find((g) => g.isActive) ||
-    quota.groups[0];
+function sanitizeBucketItem(b) {
+  return {
+    bucketId: b.bucketId || '',
+    displayName: b.displayName || b.window || '',
+    window: String(b?.window || '').toLowerCase(),
+    remainingPct: typeof b?.remainingPct === 'number' && Number.isFinite(b.remainingPct) ? b.remainingPct : null,
+    usedPct: typeof b?.usedPct === 'number' && Number.isFinite(b.usedPct) ? b.usedPct : null,
+    alertLevel: b?.alertLevel || 'normal',
+    isIdleFull: Boolean(b?.isIdleFull),
+    resetTime: b?.resetTime || null,
+    resetsInSec: typeof b?.resetsInSec === 'number' && Number.isFinite(b.resetsInSec) ? b.resetsInSec : null,
+    timeElapsedPct: typeof b?.timeElapsedPct === 'number' && Number.isFinite(b.timeElapsedPct) ? b.timeElapsedPct : null,
+    pacingStatus: b?.pacingStatus || null,
+    burnStatus: b?.burnStatus || null,
+    burnRatePctPerHour: typeof b?.burnRatePctPerHour === 'number' && Number.isFinite(b.burnRatePctPerHour) ? b.burnRatePctPerHour : null,
+    etaDepletionSec: typeof b?.etaDepletionSec === 'number' && Number.isFinite(b.etaDepletionSec) ? b.etaDepletionSec : null,
+    willDepleteBeforeReset: Boolean(b?.willDepleteBeforeReset),
+  };
+}
 
-  const rawBuckets = Array.isArray(activeGroup?.buckets) ? activeGroup.buckets : [];
+function pickPrimaryBuckets(rawBuckets = []) {
   const fiveHour = rawBuckets.find((b) => String(b?.window || '').toLowerCase() === '5h');
   const weekly = rawBuckets.find((b) => String(b?.window || '').toLowerCase() === 'weekly');
   const picked = [];
@@ -67,6 +89,53 @@ function buildCompactQuotaSummary(quota) {
   if (picked.length === 0) {
     picked.push(...rawBuckets.slice(0, 2));
   }
+  return picked.map(sanitizeBucketItem);
+}
+
+function buildCompactCredits(quota, unitOpts) {
+  const c = quota?.credits;
+  if (!c || typeof c !== 'object') return null;
+  const fmtIntText = (n) => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : null);
+  return {
+    planName: c.planName || null,
+    promptAvailable: typeof c.promptAvailable === 'number' ? c.promptAvailable : null,
+    promptAvailableText: fmtIntText(c.promptAvailable),
+    promptMonthly: typeof c.promptMonthly === 'number' ? c.promptMonthly : null,
+    promptMonthlyText: typeof c.promptMonthly === 'number' ? fmtCompact(c.promptMonthly, unitOpts) : null,
+    flowAvailable: typeof c.flowAvailable === 'number' ? c.flowAvailable : null,
+    flowAvailableText: fmtIntText(c.flowAvailable),
+    flowMonthly: typeof c.flowMonthly === 'number' ? c.flowMonthly : null,
+    flowMonthlyText: typeof c.flowMonthly === 'number' ? fmtCompact(c.flowMonthly, unitOpts) : null,
+  };
+}
+
+function buildCompactQuotaSummary(quota, unitOpts) {
+  if (!quota?.available || !Array.isArray(quota.groups) || quota.groups.length === 0) {
+    return {
+      available: false,
+      activeGroupName: null,
+      activeMatchKind: 'none',
+      alertLevel: 'normal',
+      updatedAt: null,
+      tierName: null,
+      credits: null,
+      buckets: [],
+      groups: [],
+    };
+  }
+
+  const activeGroup =
+    (Number.isInteger(quota.activeGroupIndex) && quota.groups[quota.activeGroupIndex]) ||
+    quota.groups.find((g) => g.isActive) ||
+    quota.groups[0];
+
+  const groups = quota.groups.map((g, idx) => ({
+    displayName: g.displayName || 'Quota',
+    isActive: g === activeGroup || idx === quota.activeGroupIndex,
+    alertLevel: g.alertLevel || 'normal',
+    modelsSummary: summarizeGroupModels(g.models),
+    buckets: pickPrimaryBuckets(Array.isArray(g.buckets) ? g.buckets : []),
+  }));
 
   return {
     available: true,
@@ -74,23 +143,92 @@ function buildCompactQuotaSummary(quota) {
     activeMatchKind: quota.activeMatchKind || 'fallback',
     alertLevel: activeGroup?.alertLevel || 'normal',
     updatedAt: quota.updatedAt || null,
-    buckets: picked.map((b) => ({
-      bucketId: b.bucketId || '',
-      displayName: b.displayName || b.window || '',
-      window: String(b.window || '').toLowerCase(),
-      remainingPct: typeof b.remainingPct === 'number' && Number.isFinite(b.remainingPct) ? b.remainingPct : null,
-      usedPct: typeof b.usedPct === 'number' && Number.isFinite(b.usedPct) ? b.usedPct : null,
-      alertLevel: b.alertLevel || 'normal',
-      isIdleFull: Boolean(b.isIdleFull),
-      resetTime: b.resetTime || null,
-      resetsInSec: typeof b.resetsInSec === 'number' && Number.isFinite(b.resetsInSec) ? b.resetsInSec : null,
-      willDepleteBeforeReset: Boolean(b.willDepleteBeforeReset),
+    tierName: quota.tier?.name || quota.credits?.planName || null,
+    credits: buildCompactCredits(quota, unitOpts),
+    buckets: pickPrimaryBuckets(Array.isArray(activeGroup?.buckets) ? activeGroup.buckets : []),
+    groups,
+  };
+}
+
+function formatSeriesBarLabel(key, period) {
+  if (!key) return '';
+  if (period === 'day' || period === 'week') return key.slice(5);
+  if (period === 'month') return key.slice(2);
+  return key;
+}
+
+function buildOverviewUsageSummary(usageStats, unitOpts) {
+  if (!usageStats || typeof usageStats !== 'object') return null;
+  const sel = usageStats.selected || {};
+  const total = Number(sel.totalTokens) || 0;
+  const uncached = Number(sel.uncachedInput) || 0;
+  const cacheRead = Number(sel.cacheRead) || 0;
+  const output = Number(sel.output) || 0;
+  const period = usageStats.period || 'day';
+  const seriesPeriod = usageStats.seriesPeriod || period;
+  const series = (Array.isArray(usageStats.series) ? usageStats.series : []).map((s) => ({
+    key: s.key,
+    label: formatSeriesBarLabel(s.key, seriesPeriod),
+    totalTokens: Number(s.totalTokens) || 0,
+    totalText: fmtCompact(Number(s.totalTokens) || 0, unitOpts),
+    turns: Number(s.turns) || 0,
+  }));
+
+  return {
+    period,
+    seriesPeriod,
+    selectedKey: usageStats.selectedKey || null,
+    isDrilledDown: Boolean(
+      usageStats.selectedKey &&
+        ((period === 'all' && usageStats.selectedKey !== 'all') ||
+          (period !== 'all' && series.length > 0 && usageStats.selectedKey !== series.at(-1)?.key)),
+    ),
+    selected: {
+      totalTokens: total,
+      totalText: fmtCompact(total, unitOpts),
+      totalTitle: fmtCompactTitle(total, unitOpts),
+      uncachedInput: uncached,
+      uncachedText: fmtCompact(uncached, unitOpts),
+      cacheRead,
+      cacheReadText: fmtCompact(cacheRead, unitOpts),
+      output,
+      outputText: fmtCompact(output, unitOpts),
+      turns: Number(sel.turns) || 0,
+      cacheHitRate: typeof sel.cacheHitRate === 'number' && Number.isFinite(sel.cacheHitRate) ? sel.cacheHitRate : null,
+    },
+    series,
+    byModel: (Array.isArray(usageStats.byModel) ? usageStats.byModel : []).slice(0, 5).map((m) => ({
+      model: m.model || m.modelKey || 'Unknown',
+      totalTokens: Number(m.totalTokens) || 0,
+      totalText: fmtCompact(Number(m.totalTokens) || 0, unitOpts),
+      totalTitle: fmtCompactTitle(Number(m.totalTokens) || 0, unitOpts),
+      sharePct: typeof m.sharePct === 'number' && Number.isFinite(m.sharePct) ? m.sharePct : 0,
+      cacheHitRate: typeof m.cacheHitRate === 'number' && Number.isFinite(m.cacheHitRate) ? m.cacheHitRate : null,
     })),
   };
 }
 
+function buildSanitizedWatchdogSummary(watchdogStatus) {
+  if (!watchdogStatus || typeof watchdogStatus !== 'object') return null;
+  const incidents = Array.isArray(watchdogStatus.activeIncidents)
+    ? watchdogStatus.activeIncidents.slice(0, 4).map((inc) => ({
+        kind: inc.kind || 'incident',
+        severity: inc.severity || 'warn',
+        title: String(inc.title || '').slice(0, 80),
+        summary: String(inc.summary || '').slice(0, 120),
+      }))
+    : [];
+  return {
+    enabled: watchdogStatus.enabled !== false,
+    running: Boolean(watchdogStatus.running),
+    initialized: Boolean(watchdogStatus.initialized),
+    lsHealthy: watchdogStatus.lsHealthy !== false,
+    activeIncidents: incidents,
+  };
+}
+
 /**
- * 组装供输入框内嵌状态栏消费的轻量脱敏视图模型（遵循 ADR-0007 单位分流）。
+ * 组装供输入框内嵌状态栏与新对话概览看板消费的轻量脱敏视图模型（遵循 ADR-0007 单位分流）。
  *
  * @param {object} [params] 原始输入参数
  * @param {string|null} [params.cascadeId=null] 当前窗口活跃会话 ID
@@ -98,6 +236,10 @@ function buildCompactQuotaSummary(quota) {
  * @param {object|null} [params.snapshot=null] PanelService 会话快照
  * @param {object|null} [params.quota=null] PanelService 账号配额快照
  * @param {object|null} [params.usageStats=null] PanelService 当日周期用量汇总
+ * @param {object|null} [params.overviewUsageStats=null] 新对话看板所选周期用量汇总
+ * @param {object|null} [params.watchdogStatus=null] PanelService 巡检状态摘要
+ * @param {object|null} [params.conversations=null] PanelService 会话列表摘要
+ * @param {Array<object>|null} [params.modelCatalog=null] 在线模型目录
  * @param {object} [params.preferences={}] 用户偏好配置（将被强制脱敏）
  * @param {{ mode?: string }|null} [params.hostTheme=null] 宿主主题配置
  * @return {object}
@@ -108,6 +250,11 @@ export function buildInlineStatePayload({
   snapshot = null,
   quota = null,
   usageStats = null,
+  overviewUsageStats = null,
+  watchdogStatus = null,
+  conversations = null,
+  modelCatalog = null,
+  accountProfile = null,
   preferences = {},
   hostTheme = null,
 } = {}) {
@@ -161,6 +308,35 @@ export function buildInlineStatePayload({
     };
   }
 
+  let overview = null;
+  if (!hasConversation && safePrefs.inlineStatus.showEmptyOverview) {
+    const runningList = Array.isArray(conversations?.activeRunningOthers) ? conversations.activeRunningOthers : [];
+    const acctSrc = accountProfile || quota?.account || null;
+    const tierFallback = quota?.tier?.name || quota?.credits?.planName || null;
+    const account =
+      acctSrc || tierFallback
+        ? {
+            name: typeof acctSrc?.name === 'string' && acctSrc.name.trim() ? acctSrc.name.trim().slice(0, 64) : null,
+            emailMasked:
+              typeof acctSrc?.emailMasked === 'string' && acctSrc.emailMasked.trim()
+                ? acctSrc.emailMasked.trim().slice(0, 80)
+                : null,
+            tierName: acctSrc?.tierName || tierFallback,
+            planName: acctSrc?.planName || quota?.credits?.planName || null,
+          }
+        : null;
+    overview = {
+      account,
+      preChatContext: resolvePreChatContextEstimate(composerModel, preferences, modelCatalog),
+      usage: buildOverviewUsageSummary(overviewUsageStats || usageStats, unitOpts),
+      watchdog: buildSanitizedWatchdogSummary(watchdogStatus),
+      runningOthers: {
+        count: runningList.length,
+        titles: runningList.slice(0, 3).map((item) => String(item?.title || '').slice(0, 48)).filter(Boolean),
+      },
+    };
+  }
+
   return {
     ok: true,
     hasConversation,
@@ -174,7 +350,8 @@ export function buildInlineStatePayload({
       dailyText: dailyTotalTokens !== null ? fmtCompact(dailyTotalTokens, unitOpts) : null,
       dailyTitle: dailyTotalTokens !== null ? fmtCompactTitle(dailyTotalTokens, unitOpts) : '',
     },
-    quota: buildCompactQuotaSummary(quota),
+    quota: buildCompactQuotaSummary(quota, unitOpts),
+    overview,
   };
 }
 
@@ -220,6 +397,7 @@ export class CdpBridge {
     productName = 'antigravity',
     pollIntervalMs = DEFAULT_RECONCILE_MS,
     inlineScriptSource = null,
+    inlineOverviewPath = join(__dirname, 'inline-overview.js'),
     inlineScriptPath = join(__dirname, 'inline-composer.js'),
     discoverFn = discoverCdpTargets,
     connectFn = CdpClient.connect,
@@ -231,10 +409,16 @@ export class CdpBridge {
     this.#discoverFn = discoverFn;
     this.#connectFn = connectFn;
     this.#getHostThemeFn = getHostThemeFn;
-    this.#scriptSource =
-      typeof inlineScriptSource === 'string'
-        ? inlineScriptSource
-        : readFileSync(inlineScriptPath, 'utf8');
+    if (typeof inlineScriptSource === 'string') {
+      this.#scriptSource = inlineScriptSource;
+    } else {
+      const chunks = [];
+      if (inlineOverviewPath && existsSync(inlineOverviewPath)) {
+        chunks.push(readFileSync(inlineOverviewPath, 'utf8'));
+      }
+      chunks.push(readFileSync(inlineScriptPath, 'utf8'));
+      this.#scriptSource = chunks.join('\n;\n');
+    }
   }
 
   /**
@@ -467,6 +651,9 @@ export class CdpBridge {
       typeof req?.composerModel === 'string' && req.composerModel.trim()
         ? req.composerModel.trim().slice(0, 120)
         : null;
+    const statsPeriod = VALID_STATS_PERIODS.has(req?.statsPeriod) ? req.statsPeriod : 'day';
+    const rawTarget = typeof req?.statsTargetKey === 'string' ? req.statsTargetKey.trim() : '';
+    const statsTargetKey = rawTarget && TARGET_KEY_RE.test(rawTarget) ? rawTarget : null;
 
     const preferences = await this.#panelService.getPreferences();
     let snapshot = null;
@@ -474,17 +661,30 @@ export class CdpBridge {
       snapshot = await this.#panelService.getSnapshot({ conversationId: cascadeId, force: false });
     }
 
+    const hasConversation = Boolean(cascadeId && snapshot && !snapshot.empty && !snapshot.notFound);
+    const needOverview = !hasConversation && preferences?.inlineStatus?.showEmptyOverview !== false;
+    const needCustomOverviewUsage = needOverview && (statsPeriod !== 'day' || Boolean(statsTargetKey));
+
     const snapModel = snapshot?.conversation?.model || null;
     const snapModelKey = snapshot?.conversation?.modelKey || null;
     const quotaModel = composerModel || snapModel;
     const quotaModelKey = composerModel && snapModel && composerModel !== snapModel ? null : snapModelKey;
 
-    const [quota, usageStats, hostTheme] = await Promise.all([
+    const [quota, usageStats, overviewUsageStats, conversations, modelCatalog, hostTheme] = await Promise.all([
       // 严格复用 ls-client 与 usage-ledger 既有缓存，绝不从高频页面轮询绕过 TTL 强刷
       this.#panelService.getQuota({ model: quotaModel, modelKey: quotaModelKey, force: false }),
       typeof this.#panelService.getUsageStats === 'function'
         ? this.#panelService.getUsageStats({ period: 'day', force: false }).catch(() => null)
         : Promise.resolve(null),
+      needCustomOverviewUsage && typeof this.#panelService.getUsageStats === 'function'
+        ? this.#panelService.getUsageStats({ period: statsPeriod, targetKey: statsTargetKey, force: false }).catch(() => null)
+        : Promise.resolve(null),
+      needOverview && typeof this.#panelService.getConversations === 'function'
+        ? this.#panelService.getConversations(null).catch(() => null)
+        : Promise.resolve(null),
+      needOverview && typeof this.#panelService.getModelCatalog === 'function'
+        ? this.#panelService.getModelCatalog().catch(() => [])
+        : Promise.resolve([]),
       snapshot?.hostTheme
         ? Promise.resolve(snapshot.hostTheme)
         : this.#getHostThemeFn
@@ -492,12 +692,28 @@ export class CdpBridge {
           : Promise.resolve({ mode: 'system' }),
     ]);
 
+    const watchdogStatus =
+      needOverview && typeof this.#panelService.getWatchdogStatus === 'function'
+        ? this.#panelService.getWatchdogStatus()
+        : null;
+
+    const accountProfile =
+      quota?.account ||
+      (needOverview && typeof this.#panelService.getAccountProfile === 'function'
+        ? await this.#panelService.getAccountProfile().catch(() => null)
+        : null);
+
     return buildInlineStatePayload({
       cascadeId,
       composerModel,
       snapshot,
       quota,
       usageStats,
+      overviewUsageStats,
+      watchdogStatus,
+      conversations,
+      modelCatalog,
+      accountProfile,
       preferences,
       hostTheme,
     });

@@ -117,6 +117,54 @@ test('UsageLedgerStore 支持增量扫描、本地持久化、跨天按轮分摊
 
     const yearly = aggregateUsageByPeriod(doc2, { period: 'year', targetKey: '2026', nowMs });
     assert.equal(yearly.selected.totalTokens, 22600);
+
+    // 全部 (all) 统计：跨单月时趋势图自适应按活跃自然日展示，汇总全部记录
+    const allSingleMonth = aggregateUsageByPeriod(doc2, { period: 'all', nowMs });
+    assert.equal(allSingleMonth.period, 'all');
+    assert.equal(allSingleMonth.seriesPeriod, 'day');
+    assert.equal(allSingleMonth.selectedKey, 'all');
+    assert.equal(allSingleMonth.selected.totalTokens, 22600);
+    assert.equal(allSingleMonth.series.length, 2);
+    assert.deepEqual(allSingleMonth.series.map((s) => s.key), ['2026-11-24', '2026-11-25']);
+
+    // 全部 (all) 下钻单日，再验证跨多月/跨多年自适应分桶
+    const allDrillDay = aggregateUsageByPeriod(doc2, { period: 'all', targetKey: '2026-11-24', nowMs });
+    assert.equal(allDrillDay.selectedKey, '2026-11-24');
+    assert.equal(allDrillDay.selected.totalTokens, 10200);
+
+    const multiMonthDoc = {
+      conversations: {
+        [mainId]: {
+          title: '跨月测试',
+          subagentIds: [],
+          byDay: {
+            '2026-09-10': { 'gemini-4-hydrogen': { model: 'Gemini 4 Hydrogen', uncachedInput: 1000, cacheRead: 2000, output: 100, turns: 1 } },
+            '2026-11-20': { 'gemini-4-hydrogen': { model: 'Gemini 4 Hydrogen', uncachedInput: 500, cacheRead: 1500, output: 200, turns: 1 } },
+          },
+        },
+      },
+    };
+    const allMultiMonth = aggregateUsageByPeriod(multiMonthDoc, { period: 'all', nowMs });
+    assert.equal(allMultiMonth.seriesPeriod, 'month');
+    assert.deepEqual(allMultiMonth.series.map((s) => s.key), ['2026-09', '2026-10', '2026-11']);
+    assert.equal(allMultiMonth.selected.totalTokens, 5300);
+
+    const multiYearDoc = {
+      conversations: {
+        [mainId]: {
+          title: '跨三年测试',
+          subagentIds: [],
+          byDay: {
+            '2024-01-05': { 'gemini-4-hydrogen': { model: 'Gemini 4 Hydrogen', uncachedInput: 100, cacheRead: 100, output: 50, turns: 1 } },
+            '2026-11-20': { 'gemini-4-hydrogen': { model: 'Gemini 4 Hydrogen', uncachedInput: 200, cacheRead: 300, output: 50, turns: 1 } },
+          },
+        },
+      },
+    };
+    const allMultiYear = aggregateUsageByPeriod(multiYearDoc, { period: 'all', nowMs });
+    assert.equal(allMultiYear.seriesPeriod, 'year');
+    assert.deepEqual(allMultiYear.series.map((s) => s.key), ['2024', '2025', '2026']);
+    assert.equal(allMultiYear.selected.totalTokens, 800);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

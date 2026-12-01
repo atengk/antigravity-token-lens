@@ -430,6 +430,56 @@ export class UsageLedgerStore {
   }
 }
 
+const MAX_ALL_DAY_SERIES = 31;
+const MAX_ALL_MONTH_SPAN = 24;
+
+function resolveAllPeriodGranularity(presentDayKeys) {
+  if (!presentDayKeys || presentDayKeys.size === 0) return 'day';
+  const months = new Set();
+  for (const dk of presentDayKeys) {
+    months.add(dk.slice(0, 7));
+  }
+  if (months.size <= 1) return 'day';
+  const sortedMonths = [...months].sort();
+  const [minY, minM] = sortedMonths[0].split('-').map(Number);
+  const [maxY, maxM] = sortedMonths.at(-1).split('-').map(Number);
+  const spanMonths = (maxY - minY) * 12 + (maxM - minM) + 1;
+  return spanMonths <= MAX_ALL_MONTH_SPAN ? 'month' : 'year';
+}
+
+function buildAllPeriodSeriesKeys(presentDayKeys, granularity, nowMs) {
+  if (granularity === 'day') {
+    const sorted = [...presentDayKeys].sort();
+    if (sorted.length === 0) return [toLocalDayKey(new Date(nowMs))];
+    return sorted.slice(-MAX_ALL_DAY_SERIES);
+  }
+  if (granularity === 'month') {
+    const months = [...new Set([...presentDayKeys].map((dk) => dk.slice(0, 7)))].sort();
+    const [minY, minM] = months[0].split('-').map(Number);
+    const [maxY, maxM] = months.at(-1).split('-').map(Number);
+    const out = [];
+    for (let y = minY, m = minM; y < maxY || (y === maxY && m <= maxM); ) {
+      out.push(`${y}-${pad2(m)}`);
+      m++;
+      if (m > 12) {
+        m = 1;
+        y++;
+      }
+    }
+    return out;
+  }
+  const years = [...new Set([...presentDayKeys].map((dk) => dk.slice(0, 4)))].sort();
+  if (years.length === 0) return [String(new Date(nowMs).getFullYear())];
+  const minY = Number(years[0]);
+  const maxY = Number(years.at(-1));
+  if (maxY - minY <= 20) {
+    const out = [];
+    for (let y = minY; y <= maxY; y++) out.push(String(y));
+    return out;
+  }
+  return years;
+}
+
 function buildRecentPeriodKeys(period, nowMs, presentKeys) {
   const now = new Date(nowMs);
   const keys = [];
@@ -480,11 +530,11 @@ function resolveRootConversationId(convId, childToParent) {
 }
 
 /**
- * 按日 / 周 / 月 / 年周期聚合持久化用量账本，返回周期趋势、模型分布与按主会话归并的 Top 榜单。
+ * 按日 / 周 / 月 / 年 / 全部周期聚合持久化用量账本，返回周期趋势、模型分布与按主会话归并的 Top 榜单。
  *
  * @param {object} ledgerDoc UsageLedgerStore 输出的账本对象
  * @param {object} [options] 聚合选项
- * @param {'day'|'week'|'month'|'year'} [options.period='day'] 时间周期粒度
+ * @param {'day'|'week'|'month'|'year'|'all'} [options.period='day'] 时间周期粒度
  * @param {string|null} [options.targetKey=null] 选中周期键
  * @param {number} [options.nowMs=Date.now()] 当前毫秒时间戳
  * @param {Record<string, { parentId?: string|null, title?: string|null }>} [options.onlineMeta={}] 在线会话父子与标题补充信息
@@ -494,14 +544,21 @@ export function aggregateUsageByPeriod(
   ledgerDoc,
   { period = 'day', targetKey = null, nowMs = Date.now(), onlineMeta = {} } = {},
 ) {
-  const validPeriod = ['day', 'week', 'month', 'year'].includes(period) ? period : 'day';
+  const validPeriod = ['day', 'week', 'month', 'year', 'all'].includes(period) ? period : 'day';
   const conversations = ledgerDoc?.conversations || {};
   const periodTotals = new Map();
   const childToParent = new Map();
+  const presentDayKeys = new Set();
 
   for (const [id, entry] of Object.entries(conversations)) {
     for (const subId of entry.subagentIds || []) {
       if (!childToParent.has(subId)) childToParent.set(subId, id);
+    }
+    for (const [dayKey, modelMap] of Object.entries(entry.byDay || {})) {
+      const hasTokens = Object.values(modelMap || {}).some(
+        (st) => (st.uncachedInput || 0) + (st.cacheRead || 0) + (st.output || 0) > 0,
+      );
+      if (hasTokens) presentDayKeys.add(dayKey);
     }
   }
   for (const [id, meta] of Object.entries(onlineMeta)) {
@@ -510,9 +567,11 @@ export function aggregateUsageByPeriod(
     }
   }
 
+  const seriesPeriod = validPeriod === 'all' ? resolveAllPeriodGranularity(presentDayKeys) : validPeriod;
+
   for (const entry of Object.values(conversations)) {
     for (const [dayKey, modelMap] of Object.entries(entry.byDay || {})) {
-      const pKey = dayKeyToPeriodKey(dayKey, validPeriod);
+      const pKey = dayKeyToPeriodKey(dayKey, seriesPeriod);
       if (!pKey) continue;
       let bucket = periodTotals.get(pKey);
       if (!bucket) {
@@ -529,11 +588,16 @@ export function aggregateUsageByPeriod(
     }
   }
 
-  const seriesKeys = buildRecentPeriodKeys(validPeriod, nowMs, new Set(periodTotals.keys()));
+  const seriesKeys =
+    validPeriod === 'all'
+      ? buildAllPeriodSeriesKeys(presentDayKeys, seriesPeriod, nowMs)
+      : buildRecentPeriodKeys(validPeriod, nowMs, new Set(periodTotals.keys()));
+
+  const rawTarget = targetKey && typeof targetKey === 'string' ? targetKey.trim() : '';
   const selectedKey =
-    targetKey && typeof targetKey === 'string' && targetKey.trim()
-      ? targetKey.trim()
-      : seriesKeys.at(-1);
+    validPeriod === 'all'
+      ? (rawTarget && rawTarget !== 'all' ? rawTarget : 'all')
+      : (rawTarget || seriesKeys.at(-1));
 
   const series = seriesKeys.map((k) => {
     const b = periodTotals.get(k) || {
@@ -572,6 +636,8 @@ export function aggregateUsageByPeriod(
   const modelAgg = new Map();
   const convAgg = new Map();
 
+  const matchAll = validPeriod === 'all' && selectedKey === 'all';
+
   for (const [convId, entry] of Object.entries(conversations)) {
     let convIn = 0;
     let convCr = 0;
@@ -579,7 +645,7 @@ export function aggregateUsageByPeriod(
     let convTurns = 0;
 
     for (const [dayKey, modelMap] of Object.entries(entry.byDay || {})) {
-      if (dayKeyToPeriodKey(dayKey, validPeriod) !== selectedKey) continue;
+      if (!matchAll && dayKeyToPeriodKey(dayKey, seriesPeriod) !== selectedKey) continue;
       for (const [modelKey, st] of Object.entries(modelMap)) {
         const inp = st.uncachedInput || 0;
         const cr = st.cacheRead || 0;
@@ -665,14 +731,18 @@ export function aggregateUsageByPeriod(
       };
     });
 
+  const bucketKeys = allBuckets.map((b) => b.key);
+  const availableKeys = validPeriod === 'all' ? ['all', ...bucketKeys] : bucketKeys;
+
   return {
     period: validPeriod,
+    seriesPeriod,
     selectedKey,
     conversationCount: Object.keys(conversations).length,
     updatedAt: ledgerDoc?.updatedAt || null,
     selected: selectedTotals,
     series,
-    availableKeys: allBuckets.map((b) => b.key),
+    availableKeys,
     byModel,
     topConversations,
   };

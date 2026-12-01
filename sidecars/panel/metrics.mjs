@@ -216,6 +216,35 @@ function resolveContextLimit({ conversationId, modelInfo, hostMaxTokens, prefere
   return { maxTokens: null, maxSource: 'unknown' };
 }
 
+/**
+ * 解析空白新对话阶段基于预选模型的预期上下文上限（遵循 Context Limit Override 优先、内置参考值兜底）。
+ *
+ * @param {string|null} composerModel 输入框模型选择器显示名
+ * @param {object} [preferences={}] 用户偏好配置
+ * @param {Array<object>|null} [modelCatalog=null] 实时模型目录
+ * @return {{ modelDisplay: string|null, modelKey: string|null, maxTokens: number|null, maxSource: 'override'|'reference'|'unknown', maxText: string|null }}
+ */
+export function resolvePreChatContextEstimate(composerModel, preferences = {}, modelCatalog = null) {
+  const raw = typeof composerModel === 'string' && composerModel.trim() ? composerModel.trim() : null;
+  if (!raw) {
+    return { modelDisplay: null, modelKey: null, maxTokens: null, maxSource: 'unknown', maxText: null };
+  }
+  const modelInfo = resolveModelInfo(null, raw, null, modelCatalog);
+  const { maxTokens, maxSource } = resolveContextLimit({
+    conversationId: null,
+    modelInfo,
+    hostMaxTokens: null,
+    preferences,
+  });
+  return {
+    modelDisplay: modelInfo.display,
+    modelKey: modelInfo.key,
+    maxTokens,
+    maxSource,
+    maxText: maxTokens !== null ? formatCompactUnits(maxTokens, { unitSystem: 'intl' }) : null,
+  };
+}
+
 function resolveAlertLevel(usedPercent, preferences) {
   if (usedPercent === null) return 'normal';
   const warnAt = preferences?.warnAt ?? 70;

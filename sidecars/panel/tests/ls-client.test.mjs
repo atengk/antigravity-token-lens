@@ -9,8 +9,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LanguageServerClient,
+  buildAccountProfileFromUserStatus,
   buildModelCatalogFromUserStatus,
   buildQuotaPayload,
+  maskEmail,
   matchProcessAndPort,
   parseLoopbackAddress,
   projectGeneratorMeta,
@@ -453,4 +455,91 @@ test('buildQuotaPayload 白名单剥离个人隐私并支持 getQuotaSummary 15s
 
   await client.getQuotaSummary({ force: true });
   assert.equal(quotaCalls, 3);
+});
+
+test('maskEmail 对邮箱局部脱敏并处理异常输入', () => {
+  assert.equal(maskEmail(null), null);
+  assert.equal(maskEmail(''), null);
+  assert.equal(maskEmail('not-an-email'), null);
+
+  const normal = maskEmail('mockuser.dev@example.com');
+  assert.ok(normal && normal.endsWith('@example.com'));
+  assert.ok(normal.includes('*'));
+  assert.equal(normal.includes('mockuser'), false);
+
+  const shortLocal = maskEmail('ab@example.com');
+  assert.ok(shortLocal && shortLocal.endsWith('@example.com'));
+  assert.ok(shortLocal.includes('*'));
+  assert.equal(shortLocal, maskEmail('  ab@example.com  '));
+});
+
+test('buildAccountProfileFromUserStatus 仅提取脱敏账号概览且绝不透出明文邮箱与头像 URL', () => {
+  assert.equal(buildAccountProfileFromUserStatus(null), null);
+
+  const profile = buildAccountProfileFromUserStatus({
+    userStatus: {
+      name: 'Alice Mock',
+      email: 'alice@example.com',
+      profilePictureUrl: 'https://example.com/avatar.png',
+      userTier: { name: 'Google AI Pro' },
+      planStatus: {
+        planInfo: {
+          planName: 'Pro',
+          teamsTier: 'TEAMS_TIER_INDIVIDUAL',
+        },
+      },
+    },
+  });
+
+  assert.equal(profile.name, 'Alice Mock');
+  assert.ok(profile.emailMasked && profile.emailMasked.endsWith('@example.com'));
+  assert.ok(profile.emailMasked.includes('*'));
+  assert.equal(profile.tierName, 'Google AI Pro');
+  assert.equal(profile.planName, 'Pro');
+  assert.equal(profile.teamsTier, 'TEAMS_TIER_INDIVIDUAL');
+
+  const serialized = JSON.stringify(profile);
+  assert.equal(serialized.includes('alice@example.com'), false);
+  assert.equal(serialized.includes('avatar.png'), false);
+});
+
+test('LanguageServerClient.getAccountProfile 复用缓存并尊重 force 刷新', async () => {
+  let statusCalls = 0;
+  let nowMs = 5_000;
+  const rpcStub = async (_ep, method) => {
+    if (method === 'GetUserStatus') {
+      statusCalls += 1;
+      return {
+        userStatus: {
+          name: `MockUser-${statusCalls}`,
+          email: 'mockuser@example.com',
+          profilePictureUrl: 'https://example.com/secret-avatar.png',
+          userTier: { name: 'Google AI Pro' },
+          planStatus: { planInfo: { planName: 'Pro' } },
+        },
+      };
+    }
+    return {};
+  };
+
+  const client = new LanguageServerClient({
+    lsAddress: 'http://127.0.0.1:4351',
+    csrfToken: 'tok-2',
+    requestFn: rpcStub,
+    nowFn: () => nowMs,
+  });
+
+  const first = await client.getAccountProfile();
+  assert.equal(first.name, 'MockUser-1');
+  assert.equal(statusCalls, 1);
+
+  const second = await client.getAccountProfile();
+  assert.equal(second.name, 'MockUser-1');
+  assert.equal(statusCalls, 1);
+
+  const forced = await client.getAccountProfile(true);
+  assert.equal(forced.name, 'MockUser-2');
+  assert.equal(statusCalls, 2);
+  assert.equal(JSON.stringify(forced).includes('mockuser@example.com'), false);
+  assert.equal(JSON.stringify(forced).includes('secret-avatar.png'), false);
 });

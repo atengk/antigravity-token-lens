@@ -18,6 +18,10 @@ _Avoid_: 实际可用上限、宿主窗口
 用户在面板设置中针对特定会话或模型家族手动指定的上下文上限，优先级高于宿主上报值与内置参考值。
 _Avoid_: 默认上限、硬编码上限
 
+**Pre-Chat Context Estimate（预选预期上下文上限）**:
+在空白新对话尚未创建轨迹、宿主尚未下发运行时 `Host Effective Limit` 前，依据当前输入框所选模型的 `Model Family Key` 按“用户 `Context Limit Override` 优先、内置基准参考值兜底”解析的预期上下文窗口上限。
+_Avoid_: 运行时宿主有效上限、模型理论原生上限
+
 **Model Alias（模型别名标识）**:
 Antigravity 宿主内部在用户状态配置或轨迹元数据中使用的占位/枚举标识符（如 `MODEL_PLACEHOLDER_M525`、`MODEL_PLACEHOLDER_M532`）。
 _Avoid_: 模型显示名、模型版本名
@@ -84,15 +88,23 @@ _Avoid_: 预计剩余轮数
 用户订阅等级下按账户维度统计的可用 Prompt 与 Flow 积分余额，独立于模型组的周期性配额桶。
 _Avoid_: 配额桶、Token 余额
 
+**Account Profile（账号概览标识）**:
+基于 `GetUserStatus` 经严格脱敏提取的本机界面只读账号摘要，包含显示名、自动掩码后的邮箱及订阅套餐等级；仅驻留内存供本机 UI 展示，绝不写入日志、持久账本、JSON 导出或外部告警通知。
+_Avoid_: 个人隐私明细、明文凭据、认证令牌
+
 ### 全量周期统计 (Historical Usage Ledger)
 
 **Usage Ledger（全量用量账本）**:
-基于全部本地主会话与派生子代理轨迹逐轮归档并按本地自然日分摊的周期性（日 / 周 / 月 / 年）Token 消耗统计账本。
+基于全部本地主会话与派生子代理轨迹逐轮归档并按本地自然日分摊的周期性（日 / 周 / 月 / 年 / 全部）Token 消耗统计账本。
 _Avoid_: 单会话累计消耗、配额桶
 
 **Time-Bucketed Usage（周期分桶用量）**:
 按本机时区自然日、自然周（ISO Week）、自然月或自然年汇总的模型级 `Uncached Input`、`Cache Read` 与 `Output` 消耗统计。
 _Avoid_: 滑窗配额、5h 限额
+
+**All-Time Usage（全期累计用量）**:
+跨 `Usage Ledger` 内全部已归档历史自然日的全量汇总统计，趋势柱状图随历史跨度自适应按活跃自然日、自然月或自然年聚合展示。
+_Avoid_: 单年累计、配额桶总量
 
 ### 可用性巡检与告警 (Availability Watchdog & Alerting)
 
@@ -108,8 +120,12 @@ _Avoid_: 桌面弹窗、推送方式
 由 `Availability Watchdog` 识别的需人工介入阻塞状态（涵盖终态失败、持续重试卡死、上游静默挂起、配额耗尽及 Language Server 失联），按故障指纹去重冷却并跟踪恢复闭环。
 _Avoid_: 告警日志、错误提示
 
-### 输入框内嵌视图 (Inline Composer View)
+### 宿主内嵌视图 (Host Inline Views)
 
 **Inline Composer Status Bar（内嵌状态栏）**:
 直接嵌入 Antigravity 主聊天输入框底部工具栏的紧凑型实时指标胶囊，与右侧辅助面板共享同一套 `Context Used`、`Host Effective Limit`、吞吐率与 `Quota Group` 语义口径。
 _Avoid_: 桌面悬浮窗、独立指标口径、客户端源码补丁
+
+**New-Chat Overview Canvas（新对话概览看板）**:
+在空白新对话主画布区域非破坏式替代宿主原生 Logo 与问候语、以贴合宿主纸感极简风格集中展示 `Account Profile`、全账户 `Quota Group` 矩阵、`Usage Ledger` 周期用量与当前预选模型上下文上限的只读内嵌概览视图。
+_Avoid_: 原生欢迎页补丁、全功能设置控制台、硬删宿主节点

@@ -11,7 +11,7 @@ English | [简体中文](./README.md)
 ## Key Features
 
 - **100% Native & Non-Intrusive**: Built strictly on the official Antigravity Plugin + Sidecar specification (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). No client `app.asar` patches; core Aux Pane works out of the box across upgrades.
-- **Optional Inline Composer Status Bar**: When launched with `--remote-debugging-port`, the Sidecar connects over zero-dependency loopback CDP (`Runtime.addBinding` read-only bridge + `Shadow DOM` isolation) to render `tok/s`, session / today total tokens, context progress ring, and `5h` / `weekly` quota seamlessly to the left of the chat Send button—with hover/click details (including cache hit rate), high-water `/compact` insertion, and silent fallback when debugging is disabled.
+- **Optional Inline Composer Bar & New-Chat Overview Canvas**: When launched with `--remote-debugging-port`, the Sidecar connects over zero-dependency loopback CDP (`Runtime.addBinding` read-only bridge + `Shadow DOM` isolation) to render `tok/s`, session / today total tokens, context progress ring, and `5h` / `weekly` quota to the left of the chat Send button—and non-destructively replaces the blank new-chat welcome view with an interactive **New-Chat Overview Canvas** (all quota groups, pre-chat expected context limit, Watchdog health, and `Daily / Weekly / Monthly / Yearly / All-Time` ledger trends); silently falls back to Aux Pane mode when debugging is disabled.
 - **Zero Build & Zero External Dependencies**: Powered by native Node.js ESM on the backend and vanilla HTML5 + CSS Variables + SVG on the frontend. Automatically adapts to host light/dark themes and narrow sidebars (`< 360px`).
 - **Dual-Source Collection & Anti-OOM Design**:
   - **Live RPC**: Connects to the local Language Server via Connect RPC, fetching trajectory deltas incrementally by offset and stripping heavy prompt/content text into a `16 MB`-capped LRU projection cache.
@@ -39,7 +39,7 @@ English | [简体中文](./README.md)
   - **Subagents**: Aggregates spawned subagent & Swarm costs with one-click drill-down inspection.
   - **Diagnostics**: Avg/P95 TTFT, cumulative wait/stream/tool durations, genuine API retry overhead, rules/customization budget usage, tool impact leaderboard, and one-click full JSON snapshot export.
   - **Quota**: Adaptive two-column quota rings, Pacing tracks, sparse trend sparklines, and per-group model availability status.
-  - **Usage Stats**: Powered by a persistent incremental `usage-index.json` ledger with silent startup warmup—supports **Daily / Weekly / Monthly / Yearly** views, interactive bar charts, per-model distribution, and top parent-grouped conversations.
+  - **Usage Stats**: Powered by a persistent incremental `usage-index.json` ledger with silent startup warmup—supports **Daily / Weekly / Monthly / Yearly / All-Time** views (adaptive day/month/year bucketing in `All-Time`), interactive bar charts, per-model distribution, and top parent-grouped conversations.
 
 ---
 

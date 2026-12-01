@@ -473,6 +473,50 @@ export function buildModelCatalogFromUserStatus(userStatusRes) {
   return parseClientModelConfigs(userStatusRes, false);
 }
 
+/**
+ * 对邮箱地址执行固定前缀与末位局部脱敏，严禁明文透出完整个人邮箱。
+ *
+ * @param {unknown} rawEmail 原始邮箱地址
+ * @return {string|null}
+ */
+export function maskEmail(rawEmail) {
+  if (typeof rawEmail !== 'string') return null;
+  const trimmed = rawEmail.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || atIdx !== trimmed.lastIndexOf('@')) return null;
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  if (!domain || !domain.includes('.')) return null;
+
+  let maskedLocal;
+  if (local.length <= 2) maskedLocal = `${local[0]}***`;
+  else if (local.length <= 5) maskedLocal = `${local[0]}***${local.slice(-1)}`;
+  else maskedLocal = `${local.slice(0, 2)}***${local.slice(-2)}`;
+  return `${maskedLocal}@${domain}`;
+}
+
+/**
+ * 从 GetUserStatus 提取脱敏后的本机 UI 只读账号概览（自动掩码邮箱并剥离头像 URL）。
+ *
+ * @param {object} userStatusRes GetUserStatus 原始响应
+ * @return {{ name: string|null, emailMasked: string|null, tierName: string|null, planName: string|null, teamsTier: string|null }|null}
+ */
+export function buildAccountProfileFromUserStatus(userStatusRes) {
+  const us = userStatusRes?.userStatus && typeof userStatusRes.userStatus === 'object' ? userStatusRes.userStatus : null;
+  if (!us) return null;
+  const ut = us.userTier && typeof us.userTier === 'object' ? us.userTier : null;
+  const pi = us.planStatus?.planInfo && typeof us.planStatus.planInfo === 'object' ? us.planStatus.planInfo : null;
+
+  const name = typeof us.name === 'string' && us.name.trim() ? us.name.trim().slice(0, 64) : null;
+  const emailMasked = maskEmail(us.email);
+  const tierName = typeof ut?.name === 'string' && ut.name.trim() ? ut.name.trim() : null;
+  const planName = typeof pi?.planName === 'string' && pi.planName.trim() ? pi.planName.trim() : null;
+  const teamsTier = typeof pi?.teamsTier === 'string' && pi.teamsTier.trim() ? pi.teamsTier.trim() : null;
+
+  if (!name && !emailMasked && !tierName && !planName && !teamsTier) return null;
+  return { name, emailMasked, tierName: tierName || planName, planName, teamsTier };
+}
+
 function toFiniteNumberOrNull(value) {
   if (value === undefined || value === null || value === '') return null;
   const n = Number(value);
@@ -734,6 +778,7 @@ export class LanguageServerClient {
   #modelCatalogCache = null;
   #modelCatalogAt = -Infinity;
   #modelCatalogPending = null;
+  #accountProfileCache = null;
   #quotaCache = null;
   #quotaAt = -Infinity;
   #quotaPending = null;
@@ -961,6 +1006,7 @@ export class LanguageServerClient {
       .then((res) => {
         const catalog = buildModelCatalogFromUserStatus(res);
         this.#modelCatalogCache = catalog;
+        this.#accountProfileCache = buildAccountProfileFromUserStatus(res);
         this.#modelCatalogAt = this.#nowFn();
         return catalog;
       })
@@ -969,6 +1015,21 @@ export class LanguageServerClient {
       });
 
     return this.#modelCatalogPending;
+  }
+
+  /**
+   * 获取脱敏后的本机 UI 账号概览（复用 GetUserStatus 缓存）。
+   *
+   * @param {boolean} [force=false] 是否强制刷新
+   * @return {Promise<object|null>}
+   */
+  async getAccountProfile(force = false) {
+    const now = this.#nowFn();
+    if (!force && this.#accountProfileCache && now - this.#modelCatalogAt < MODEL_CATALOG_TTL_MS) {
+      return this.#accountProfileCache;
+    }
+    await this.getModelCatalog(force);
+    return this.#accountProfileCache;
   }
 
   /**
@@ -991,6 +1052,7 @@ export class LanguageServerClient {
       .then(([quotaRes, userStatusRes]) => {
         if (userStatusRes) {
           this.#modelCatalogCache = buildModelCatalogFromUserStatus(userStatusRes);
+          this.#accountProfileCache = buildAccountProfileFromUserStatus(userStatusRes);
           this.#modelCatalogAt = this.#nowFn();
         }
         const payload = buildQuotaPayload(quotaRes, userStatusRes);

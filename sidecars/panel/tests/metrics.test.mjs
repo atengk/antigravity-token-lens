@@ -14,6 +14,7 @@ import {
   finalizeSnapshot,
   parseDurationSec,
   resolveModelInfo,
+  resolvePreChatContextEstimate,
 } from '../metrics.mjs';
 
 test('parseDurationSec 支持秒字符串、毫秒字符串与异常值防御', () => {
@@ -608,4 +609,23 @@ test('finalizeSnapshot 与 buildMarkdownSummary 遵循上下文固定 K/M、统�
   const legacyEn = buildMarkdownSummary(zhAuto, 'en');
   assert.match(legacyEn, /\*\*Context\*\*: 440\.0K \/ 512\.0K/);
   assert.match(legacyEn, /Saved 420\.0K tok/);
+});
+
+test('resolvePreChatContextEstimate 按覆盖优先、参考兜底解析预选模型预期上限', () => {
+  const refEst = resolvePreChatContextEstimate('Gemini 4 Hydrogen (Medium)', { contextLimitOverrides: {} });
+  assert.equal(refEst.modelKey, 'gemini-4-hydrogen');
+  assert.equal(refEst.maxTokens, 512_000);
+  assert.equal(refEst.maxSource, 'reference');
+  assert.equal(refEst.maxText, '512.0K');
+
+  const overrideEst = resolvePreChatContextEstimate('Claude Sonnet 5.5 (High)', {
+    contextLimitOverrides: { 'claude-sonnet-5.5': 1_000_000 },
+  });
+  assert.equal(overrideEst.maxTokens, 1_000_000);
+  assert.equal(overrideEst.maxSource, 'override');
+  assert.equal(overrideEst.maxText, '1.00M');
+
+  const emptyEst = resolvePreChatContextEstimate(null, {});
+  assert.equal(emptyEst.maxTokens, null);
+  assert.equal(emptyEst.maxSource, 'unknown');
 });

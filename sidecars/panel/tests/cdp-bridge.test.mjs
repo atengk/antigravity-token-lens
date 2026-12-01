@@ -201,6 +201,126 @@ test('buildInlineStatePayload 严格遵守 ADR-0007 单位分流并剥离 watchd
   assert.equal(payload.metrics.subagentCount, 3);
   assert.equal(payload.preferences.watchdog, undefined);
   assert.equal(JSON.stringify(payload).includes('secret-url'), false);
+  // 已有激活对话时无需下发空白画布概览模型
+  assert.equal(payload.overview, null);
+});
+
+test('buildInlineStatePayload 在空白新对话返回全配额组、预选预期上限、账本周期与脱敏 Watchdog', () => {
+  const payload = buildInlineStatePayload({
+    cascadeId: null,
+    composerModel: 'Gemini 4 Hydrogen (Medium)',
+    snapshot: null,
+    quota: {
+      available: true,
+      activeGroupIndex: 0,
+      tier: { name: 'AI Ultra' },
+      credits: { promptAvailable: 14820, promptMonthly: 25000, flowAvailable: 960, flowMonthly: 1000 },
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          isActive: true,
+          alertLevel: 'normal',
+          models: [{ display: 'Gemini 4 Hydrogen (Medium)' }, { display: 'Gemini 4 Neon (High)' }],
+          buckets: [{ bucketId: 'b1', window: '5h', remainingPct: 100, isIdleFull: true, alertLevel: 'normal' }],
+        },
+        {
+          displayName: 'Claude & GPT',
+          isActive: false,
+          alertLevel: 'warn',
+          models: [{ display: 'Claude Sonnet 5.5 (High)' }],
+          buckets: [{ bucketId: 'b2', window: '5h', remainingPct: 18, usedPct: 82, alertLevel: 'warn', burnStatus: 'danger', burnRatePctPerHour: 14.2, etaDepletionSec: 4680, willDepleteBeforeReset: true }],
+        },
+      ],
+    },
+    usageStats: { period: 'day', selected: { totalTokens: 24_300 } },
+    overviewUsageStats: {
+      period: 'all',
+      seriesPeriod: 'month',
+      selectedKey: 'all',
+      selected: { totalTokens: 90_000_000, uncachedInput: 10_000_000, cacheRead: 75_000_000, output: 5_000_000, turns: 1200, cacheHitRate: 0.882 },
+      series: [{ key: '2026-11', totalTokens: 14_200_000, turns: 2380 }],
+      byModel: [{ model: 'Gemini 4 Hydrogen', totalTokens: 42_000_000, sharePct: 46.7 }],
+    },
+    watchdogStatus: {
+      enabled: true,
+      running: true,
+      initialized: true,
+      lsHealthy: true,
+      activeIncidents: [{ kind: 'quota_exhausted', severity: 'warn', title: 'Claude 5h 预警', summary: '即将撞墙' }],
+      recentDeliveries: [{ channelName: 'secret-hook' }],
+    },
+    conversations: {
+      activeRunningOthers: [{ id: 'bg-1', title: '后台巡检排查', status: 'CASCADE_RUN_STATUS_RUNNING' }],
+    },
+    preferences: {
+      lang: 'zh-CN',
+      unitSystem: 'auto',
+      inlineStatus: { enabled: true, showEmptyOverview: true },
+      watchdog: { channels: [{ urlMask: 'https://secret.example/hook' }] },
+    },
+  });
+
+  assert.equal(payload.hasConversation, false);
+  assert.equal(payload.usage.dailyText, '2.4万');
+  assert.equal(payload.quota.tierName, 'AI Ultra');
+  assert.equal(payload.quota.groups.length, 2);
+  assert.equal(payload.quota.credits.promptMonthlyText, '2.5万');
+  assert.equal(payload.overview.preChatContext.maxText, '512.0K');
+  assert.equal(payload.overview.preChatContext.maxSource, 'reference');
+  assert.equal(payload.overview.usage.period, 'all');
+  assert.equal(payload.overview.usage.selected.totalText, '9,000万');
+  assert.equal(payload.overview.watchdog.activeIncidents.length, 1);
+  assert.equal(payload.overview.runningOthers.count, 1);
+  assert.equal(JSON.stringify(payload).includes('secret-hook'), false);
+  assert.equal(JSON.stringify(payload).includes('secret.example'), false);
+});
+
+test('CdpBridge 支持空白画布按 statsPeriod=all 拉取账本并保持今日胶囊口径不变', async () => {
+  const service = createFakePanelService({
+    async getUsageStats({ period, targetKey }) {
+      if (period === 'day' && !targetKey) {
+        return { period: 'day', seriesPeriod: 'day', selectedKey: '2026-12-01', selected: { totalTokens: 24_000 }, series: [], byModel: [] };
+      }
+      return { period, seriesPeriod: 'month', selectedKey: targetKey || 'all', selected: { totalTokens: 120_000_000, turns: 500 }, series: [{ key: '2026-11', totalTokens: 50_000_000, turns: 200 }], byModel: [] };
+    },
+  });
+  const client = createFakeClient();
+  const bridge = new CdpBridge({
+    panelService: service,
+    discoverFn: async () => ({
+      port: 9222,
+      source: 'default',
+      targets: [{ id: 'w1', type: 'page', title: 'Antigravity', url: 'vscode-file://workbench.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/w1' }],
+    }),
+    connectFn: async () => client,
+  });
+
+  await bridge.reconcileOnce();
+  // 默认加载应同时注入 inline-overview.js 与 inline-composer.js
+  const evalInit = client.sent.find((s) => s.method === 'Page.addScriptToEvaluateOnNewDocument');
+  assert.ok(evalInit.params.source.includes('__tokenLensOverview'));
+  assert.ok(evalInit.params.source.includes('__tokenLensInlineHelpers'));
+
+  client.emitEvent('Runtime.bindingCalled', {
+    name: '__tokenLensCall',
+    payload: JSON.stringify({
+      reqId: 'r-all',
+      action: 'getInlineState',
+      cascadeId: '',
+      composerModel: 'Gemini 4 Hydrogen (Medium)',
+      statsPeriod: 'all',
+      statsTargetKey: '',
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(service.calls.usage.length, 2);
+  assert.equal(service.calls.usage.every((c) => c.force === false), true);
+  const resEval = client.sent.filter((s) => s.method === 'Runtime.evaluate').at(-1).params.expression;
+  assert.ok(resEval.includes('"dailyText":"2.4万"'));
+  assert.ok(resEval.includes('"totalText":"1.20亿"'));
+
+  bridge.stop();
 });
 
 test('CdpBridge 仅开放只读查询、强制 force:false 配额缓存并严格按窗口隔离 cascadeId', async () => {
@@ -345,4 +465,52 @@ test('notifyPreferencesChanged 在禁用前先广播隐藏通知并支持更换 
   assert.equal(clients[1].isClosed, true);
 
   bridge.stop();
+});
+
+test('buildInlineStatePayload 在空白新对话中透传脱敏 overview.account 并过滤非白名单字段', () => {
+  const payload = buildInlineStatePayload({
+    cascadeId: '',
+    composerModel: 'Gemini 4 Hydrogen (Medium)',
+    accountProfile: {
+      name: 'Alice Mock',
+      emailMasked: 'al***k@example.com',
+      tierName: 'Google AI Pro',
+      planName: 'Pro',
+      email: 'should-not-leak@example.com',
+      profilePictureUrl: 'https://example.com/should-not-leak.png',
+    },
+    quota: { available: true, tier: { name: 'Google AI Pro' }, groups: [] },
+    usageStats: { period: 'day', selected: { totalTokens: 0 } },
+    overviewUsageStats: { period: 'day', selected: { totalTokens: 0 }, series: [], byModel: [] },
+    preferences: { lang: 'zh-CN', inlineStatus: { enabled: true, showEmptyOverview: true } },
+  });
+
+  assert.deepEqual(payload.overview.account, {
+    name: 'Alice Mock',
+    emailMasked: 'al***k@example.com',
+    tierName: 'Google AI Pro',
+    planName: 'Pro',
+  });
+  assert.equal(JSON.stringify(payload).includes('should-not-leak'), false);
+
+  const chatPayload = buildInlineStatePayload({
+    cascadeId: 'conv-1',
+    snapshot: {
+      conversation: { id: 'conv-1', isRunning: false },
+      context: {},
+      throughput: {},
+      timing: {},
+      cache: {},
+      totals: {},
+    },
+    accountProfile: {
+      name: 'Alice Mock',
+      emailMasked: 'al***k@example.com',
+      tierName: 'Google AI Pro',
+      planName: 'Pro',
+    },
+    preferences: { lang: 'zh-CN', inlineStatus: { enabled: true, showEmptyOverview: true } },
+  });
+  assert.equal(chatPayload.hasConversation, true);
+  assert.equal(chatPayload.overview, null);
 });
