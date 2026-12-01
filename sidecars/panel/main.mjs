@@ -440,6 +440,7 @@ export class PanelService {
           cacheHitRate: m.cache.cumulativeHitRate,
           avgStreamingTps: m.throughput.avgStreamingTps,
           stepCount: m.conversation.stepCount,
+          createdAt: m.conversation.createdAt,
           updatedAt: m.conversation.updatedAt,
           totals: m.mainTotals,
         });
@@ -496,6 +497,7 @@ export class PanelService {
         cacheHitRate: m.cache.cumulativeHitRate,
         avgStreamingTps: m.throughput.avgStreamingTps,
         stepCount: m.conversation.stepCount,
+        createdAt: m.conversation.createdAt,
         updatedAt: m.conversation.updatedAt,
         totals: m.mainTotals,
       });

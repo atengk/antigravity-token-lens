@@ -225,6 +225,7 @@
       settingsTabInline: '内嵌状态栏',
       inlineEnabledLabel: '启用主聊天输入框内嵌状态栏（需开启调试端口）',
       inlineEmptyOverviewLabel: '新对话空白画布展示概览看板（替代原生欢迎页）',
+      inlineTurnReceiptLabel: '在每条 AI 回复左下角展示回合回执（时间范围、耗时、速率与消耗）',
       inlineRateLabel: '常驻展示生成速率 (tok/s)',
       inlineUsageLabel: '常驻展示累计用量（当前会话 / 今日总计）',
       inlineContextLabel: '常驻展示上下文占用环形进度',
@@ -457,6 +458,7 @@
       settingsTabInline: 'Inline Bar',
       inlineEnabledLabel: 'Enable inline composer status bar (requires debug port)',
       inlineEmptyOverviewLabel: 'Show overview canvas on new-chat empty screen',
+      inlineTurnReceiptLabel: 'Show turn receipt at bottom-left of each AI reply (time range, speed, cost)',
       inlineRateLabel: 'Show streaming rate (tok/s)',
       inlineUsageLabel: 'Show cumulative usage (session / today total)',
       inlineContextLabel: 'Show context window progress ring',
@@ -654,6 +656,7 @@
     $('btn-settings-tab-inline').textContent = t('settingsTabInline');
     $('lbl-inline-enabled').textContent = t('inlineEnabledLabel');
     $('lbl-inline-empty-overview').textContent = t('inlineEmptyOverviewLabel');
+    $('lbl-inline-turn-receipt').textContent = t('inlineTurnReceiptLabel');
     $('lbl-inline-rate').textContent = t('inlineRateLabel');
     $('lbl-inline-usage').textContent = t('inlineUsageLabel');
     $('lbl-inline-context').textContent = t('inlineContextLabel');
@@ -2905,6 +2908,7 @@
     const cfg = prefs?.inlineStatus || {};
     $('input-inline-enabled').checked = cfg.enabled !== false;
     $('input-inline-empty-overview').checked = cfg.showEmptyOverview !== false;
+    $('input-inline-turn-receipt').checked = cfg.showTurnReceipt !== false;
     $('input-inline-rate').checked = cfg.showRate !== false;
     $('input-inline-usage').checked = cfg.showUsage !== false;
     $('input-inline-context').checked = cfg.showContext !== false;
@@ -2930,6 +2934,7 @@
       inlineStatus: {
         enabled: $('input-inline-enabled').checked,
         showEmptyOverview: $('input-inline-empty-overview').checked,
+        showTurnReceipt: $('input-inline-turn-receipt').checked,
         showRate: $('input-inline-rate').checked,
         showUsage: $('input-inline-usage').checked,
         showContext: $('input-inline-context').checked,

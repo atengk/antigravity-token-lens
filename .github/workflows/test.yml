@@ -35,7 +35,9 @@ jobs:
           node --check sidecars/panel/cdp-client.mjs
           node --check sidecars/panel/cdp-bridge.mjs
           node --check sidecars/panel/inline-overview.js
+          node --check sidecars/panel/inline-turn-receipt.js
           node --check sidecars/panel/inline-composer.js
+          node --check sidecars/panel/response-turns.mjs
           node --check sidecars/panel/metrics.mjs
           node --check sidecars/panel/transcript.mjs
           node --check sidecars/panel/store.mjs

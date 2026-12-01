@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { attachSubagentsToResponseTurns, buildResponseTurns } from './response-turns.mjs';
 
 const require = createRequire(import.meta.url);
 const { fmtCompact: formatCompactUnits } = require('./units.cjs');
@@ -862,6 +863,18 @@ export function computeMetricsFromProjection(conversationId, proj, preferences, 
     ? { totalTokens: breakdown.totalTokens, groups: breakdown.groups, topMessages: breakdown.topMessages }
     : null;
 
+  const responseTurns = buildResponseTurns({
+    steps,
+    chronologicalTurns: turns,
+    generatorMetadata: gms,
+    maxTokens,
+    preferences,
+    isRunning,
+    summaryStatus: String(summary.status || 'IDLE'),
+    latestGmPendingPreflight,
+    isTranscript: false,
+  });
+
   return {
     source: 'rpc',
     estimatedSpeed: turns.some((t) => t.estimatedSpeed),
@@ -925,6 +938,7 @@ export function computeMetricsFromProjection(conversationId, proj, preferences, 
     diagnostics,
     mainTotals: totals,
     turns: [...turns].reverse().map(({ contextSnapshotTokens: _snap, ...rest }) => rest),
+    responseTurns,
   };
 }
 
@@ -1059,6 +1073,17 @@ export function computeMetricsFromTranscript(conversationId, local, preferences,
     inputTokens: t.inputTokens,
   }));
   const growth = computeContextGrowth(turns, usedTokens, maxTokens, preferences?.criticalAt ?? 85);
+  const responseTurns = buildResponseTurns({
+    steps,
+    chronologicalTurns: turns,
+    maxTokens,
+    preferences,
+    isRunning: false,
+    summaryStatus: 'OFFLINE',
+    latestGmPendingPreflight: false,
+    isTranscript: true,
+    localSubagentCalls: local?.subagentCalls || [],
+  });
 
   return {
     source: 'transcript',
@@ -1126,6 +1151,7 @@ export function computeMetricsFromTranscript(conversationId, local, preferences,
     },
     mainTotals: totals,
     turns: [...turns].reverse().map(({ contextSnapshotTokens: _snap, ...rest }) => rest),
+    responseTurns,
   };
 }
 
@@ -1151,8 +1177,11 @@ export function finalizeSnapshot(
   addToAccumulator(grandTotals, primaryMetrics.mainTotals);
   addToAccumulator(grandTotals, subTotals);
 
+  const responseTurns = attachSubagentsToResponseTurns(primaryMetrics.responseTurns || [], subagentSummaries);
+
   const snapshot = {
     ...primaryMetrics,
+    responseTurns,
     hierarchy: {
       parentId,
       rootId,

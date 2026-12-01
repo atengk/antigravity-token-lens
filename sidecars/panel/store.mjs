@@ -29,6 +29,7 @@ export const DEFAULT_WATCHDOG_PREFERENCES = Object.freeze({
 export const DEFAULT_INLINE_STATUS_PREFERENCES = Object.freeze({
   enabled: true,
   showEmptyOverview: true,
+  showTurnReceipt: true,
   showRate: true,
   showUsage: true,
   showContext: true,
@@ -149,7 +150,7 @@ export function parseValidPort(raw) {
  *
  * @param {unknown} raw 原始内嵌栏配置
  * @param {object} [base=DEFAULT_INLINE_STATUS_PREFERENCES] 基础配置
- * @return {{ enabled: boolean, showEmptyOverview: boolean, showRate: boolean, showUsage: boolean, showContext: boolean, showQuota: boolean, cdpPort: number|null }}
+ * @return {{ enabled: boolean, showEmptyOverview: boolean, showTurnReceipt: boolean, showRate: boolean, showUsage: boolean, showContext: boolean, showQuota: boolean, cdpPort: number|null }}
  */
 export function normalizeInlineStatusPreferences(raw, base = DEFAULT_INLINE_STATUS_PREFERENCES) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -164,6 +165,7 @@ export function normalizeInlineStatusPreferences(raw, base = DEFAULT_INLINE_STAT
   return {
     enabled: boolOr('enabled', true),
     showEmptyOverview: boolOr('showEmptyOverview', true),
+    showTurnReceipt: boolOr('showTurnReceipt', true),
     showRate: boolOr('showRate', true),
     showUsage: boolOr('showUsage', true),
     showContext: boolOr('showContext', true),

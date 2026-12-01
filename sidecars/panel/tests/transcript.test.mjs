@@ -156,10 +156,11 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
     assert.equal(patched.watchdog.channels[0].url, 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-9876');
     assert.equal(patched.watchdog.channels[0].secret, 'my-secret-5678');
 
-    // Inline Composer Status Bar & New-Chat Overview 偏好默认全部开启，支持局部更新与端口合法性校验
+    // Inline Composer Status Bar, New-Chat Overview & Turn Receipt 偏好默认全部开启，支持局部更新与端口合法性校验
     assert.deepEqual(init.inlineStatus, {
       enabled: true,
       showEmptyOverview: true,
+      showTurnReceipt: true,
       showRate: true,
       showUsage: true,
       showContext: true,
@@ -168,10 +169,11 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
     });
 
     const inlineUpdated = await store.update({
-      inlineStatus: { showEmptyOverview: false, showUsage: false, cdpPort: 9222 },
+      inlineStatus: { showEmptyOverview: false, showTurnReceipt: false, showUsage: false, cdpPort: 9222 },
     });
     assert.equal(inlineUpdated.inlineStatus.enabled, true);
     assert.equal(inlineUpdated.inlineStatus.showEmptyOverview, false);
+    assert.equal(inlineUpdated.inlineStatus.showTurnReceipt, false);
     assert.equal(inlineUpdated.inlineStatus.showRate, true);
     assert.equal(inlineUpdated.inlineStatus.showUsage, false);
     assert.equal(inlineUpdated.inlineStatus.showContext, true);

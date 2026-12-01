@@ -12,7 +12,7 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-12-01-10';
+  const SCRIPT_VERSION = '2026-12-01-11';
   const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
   const PREHIDE_FAILSAFE_MS = 1600;
   const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';
@@ -735,6 +735,13 @@
         },
       }) || null;
 
+    const receiptCtrl =
+      root.__tokenLensTurnReceipt?.createTurnReceiptController?.({
+        doc,
+        win,
+        detectTheme,
+      }) || null;
+
     if (readPrehideFlag() !== '0') {
       armPrehide(true);
     }
@@ -881,6 +888,7 @@
         hostEl.style.display = 'none';
         closePopover();
         overviewCtrl?.destroy();
+        receiptCtrl?.clearAll();
         resizeObs?.disconnect();
         win.clearTimeout(pollTimer);
         return;
@@ -889,6 +897,7 @@
         hostEl.style.display = 'none';
         closePopover();
         overviewCtrl?.destroy();
+        receiptCtrl?.clearAll();
         return;
       }
 
@@ -994,6 +1003,13 @@
       }
 
       overviewCtrl?.sync({
+        state: lastState,
+        prefs,
+        failCount,
+        composerRoot: composerRootEl,
+      });
+
+      receiptCtrl?.sync({
         state: lastState,
         prefs,
         failCount,
@@ -1260,6 +1276,7 @@
       win.removeEventListener('beforeunload', destroy);
       bridge.dispose();
       overviewCtrl?.destroy();
+      receiptCtrl?.destroy();
       hostEl?.remove();
       win.__tokenLensInlineInstalled = false;
     };
@@ -1270,8 +1287,18 @@
     win.addEventListener?.('beforeunload', destroy);
 
     if (typeof win.MutationObserver === 'function' && doc.body) {
-      mutationObs = new win.MutationObserver(() => {
+      const isOwnMutationTarget = (node) => {
+        const elNode = node && node.nodeType === 1 ? node : node?.parentElement;
+        if (!elNode?.closest) return false;
+        return Boolean(
+          elNode.closest(`#${HOST_ID}, #tl-empty-overview-host, [data-tl-turn-receipt="1"]`),
+        );
+      };
+      mutationObs = new win.MutationObserver((records) => {
         if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+        if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnMutationTarget(r.target))) {
+          return;
+        }
         tryImmediateOverviewSync();
         win.clearTimeout(mutationDebounceTimer);
         mutationDebounceTimer = win.setTimeout(() => {
@@ -1284,6 +1311,13 @@
             void pullOnce();
           } else if (lastState && !lastState.hasConversation) {
             overviewCtrl?.sync({
+              state: lastState,
+              prefs: lastPrefs || lastState.preferences,
+              failCount,
+              composerRoot: composerRootEl,
+            });
+          } else if (lastState?.hasConversation) {
+            receiptCtrl?.sync({
               state: lastState,
               prefs: lastPrefs || lastState.preferences,
               failCount,

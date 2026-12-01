@@ -296,9 +296,10 @@ test('CdpBridge 支持空白画布按 statsPeriod=all 拉取账本并保持今�
   });
 
   await bridge.reconcileOnce();
-  // 默认加载应同时注入 inline-overview.js 与 inline-composer.js
+  // 默认加载应同时注入 inline-overview.js、inline-turn-receipt.js 与 inline-composer.js
   const evalInit = client.sent.find((s) => s.method === 'Page.addScriptToEvaluateOnNewDocument');
   assert.ok(evalInit.params.source.includes('__tokenLensOverview'));
+  assert.ok(evalInit.params.source.includes('__tokenLensTurnReceipt'));
   assert.ok(evalInit.params.source.includes('__tokenLensInlineHelpers'));
 
   client.emitEvent('Runtime.bindingCalled', {
@@ -513,4 +514,98 @@ test('buildInlineStatePayload 在空白新对话中透传脱敏 overview.account
   });
   assert.equal(chatPayload.hasConversation, true);
   assert.equal(chatPayload.overview, null);
+});
+
+test('buildInlineStatePayload 下发遵循 ADR-0007 的 Turn Receipt 投影并受 showTurnReceipt 控制', () => {
+  const sampleTurn = {
+    roundIndex: 1,
+    status: 'completed',
+    settled: true,
+    source: 'rpc',
+    model: 'Gemini 4 Hydrogen (XHigh)',
+    models: ['Gemini 4 Hydrogen (XHigh)'],
+    startedAt: '2026-12-01T03:15:58.000Z',
+    endedAt: '2026-12-01T03:16:42.100Z',
+    startedAtMs: Date.parse('2026-12-01T03:15:58.000Z'),
+    endedAtMs: Date.parse('2026-12-01T03:16:42.100Z'),
+    wallSec: 44.1,
+    isEstimatedTiming: false,
+    isEstimatedSpeed: false,
+    streamingTps: 52.4,
+    timing: { wallSec: 44.1, ttftFirstSec: 1.2, ttftTotalSec: 3.1, streamingSec: 12.5, toolSec: 8.4 },
+    tokens: {
+      uncachedInput: 2100,
+      cacheRead: 145_000,
+      cacheWrite: 0,
+      output: 1800,
+      thinking: 600,
+      response: 1200,
+      total: 148_900,
+    },
+    cacheHitRate: 145_000 / 147_100,
+    cacheRebuilt: false,
+    retryCount: 1,
+    retryTokens: 3200,
+    context: {
+      usedTokens: 148_000,
+      maxTokens: 512_000,
+      usedPercent: 28.9,
+      deltaTokens: 18_500,
+      alertLevel: 'normal',
+    },
+    llmCallCount: 3,
+    tools: [{ name: 'read_file', count: 2, hasError: false }],
+    subagents: {
+      count: 1,
+      totalTokens: 24_500,
+      items: [{ id: 'sub-1', role: 'Researcher', model: 'Gemini 3.8 Flash', totalTokens: 24_500 }],
+    },
+  };
+
+  const payload = buildInlineStatePayload({
+    cascadeId: '00000000-0000-4000-8000-000000000009',
+    snapshot: {
+      source: 'rpc',
+      conversation: { id: '00000000-0000-4000-8000-000000000009', model: 'Gemini 4 Hydrogen (XHigh)', isRunning: false },
+      context: { usedTokens: 148_000, maxTokens: 512_000, usedPercent: 28.9, alertLevel: 'normal' },
+      throughput: { latestStreamingTps: 52.4 },
+      timing: {},
+      cache: {},
+      totals: { grand: { totalTokens: 148_900 }, subagents: { totalTokens: 24_500 }, subagentCount: 1 },
+      responseTurns: [sampleTurn],
+    },
+    preferences: {
+      lang: 'zh-CN',
+      unitSystem: 'auto',
+      inlineStatus: { enabled: true, showTurnReceipt: true },
+    },
+  });
+
+  assert.equal(payload.responseTurns.length, 1);
+  const item = payload.responseTurns[0];
+  assert.equal(item.elapsedText, '44.1s');
+  assert.equal(item.rateText, '52.4 tok/s');
+  // 遵循 ADR-0007，单轮消耗即使在 zh-CN auto 下也固定使用 K/M
+  assert.equal(item.uncachedText, '2.1K');
+  assert.equal(item.outputText, '1.8K');
+  assert.equal(item.contextUsedText, '148.0K');
+  assert.equal(item.contextPctText, '29%');
+  assert.equal(item.contextDeltaText, '+18.5K');
+  assert.equal(item.subagents.count, 1);
+  assert.equal(item.subagents.totalText, '24.5K');
+  assert.ok(item.markdownReceipt.includes('Gemini 4 Hydrogen (XHigh)'));
+
+  const disabledPayload = buildInlineStatePayload({
+    cascadeId: '00000000-0000-4000-8000-000000000009',
+    snapshot: {
+      source: 'rpc',
+      conversation: { id: '00000000-0000-4000-8000-000000000009' },
+      responseTurns: [sampleTurn],
+    },
+    preferences: {
+      lang: 'zh-CN',
+      inlineStatus: { enabled: true, showTurnReceipt: false },
+    },
+  });
+  assert.deepEqual(disabledPayload.responseTurns, []);
 });

@@ -36,6 +36,7 @@ function sanitizeInlinePreferences(preferences = {}) {
     inlineStatus: {
       enabled: inline.enabled !== false,
       showEmptyOverview: inline.showEmptyOverview !== false,
+      showTurnReceipt: inline.showTurnReceipt !== false,
       showRate: inline.showRate !== false,
       showUsage: inline.showUsage !== false,
       showContext: inline.showContext !== false,
@@ -227,6 +228,195 @@ function buildSanitizedWatchdogSummary(watchdogStatus) {
   };
 }
 
+const MAX_INLINE_RECEIPTS = 80;
+const INTL_UNIT_OPTS = { unitSystem: 'intl' };
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function sameLocalDay(a, b) {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function formatClockRangeText(startedAtMs, endedAtMs, isEstimatedTiming, nowMs = Date.now()) {
+  if (typeof startedAtMs !== 'number' || !Number.isFinite(startedAtMs)) return '';
+  const startDt = new Date(startedAtMs);
+  const nowDt = new Date(nowMs);
+  const hasEnd = typeof endedAtMs === 'number' && Number.isFinite(endedAtMs);
+  const endDt = hasEnd ? new Date(endedAtMs) : startDt;
+
+  const fmtTime = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  const fmtDay = (d) => `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+  const crossDay = !sameLocalDay(startDt, endDt);
+  const notToday = !sameLocalDay(startDt, nowDt) || !sameLocalDay(endDt, nowDt);
+  const startStr = notToday || crossDay ? `${fmtDay(startDt)} ${fmtTime(startDt)}` : fmtTime(startDt);
+  const endStr = crossDay ? `${fmtDay(endDt)} ${fmtTime(endDt)}` : fmtTime(endDt);
+  const prefix = isEstimatedTiming ? '~' : '';
+  return hasEnd ? `${startStr}–${prefix}${endStr}` : startStr;
+}
+
+function formatDurationCompact(sec) {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return null;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const totalSec = Math.round(sec);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${s}s`;
+}
+
+function buildMarkdownTurnReceipt(item, lang) {
+  const isEn = lang === 'en';
+  const lines = [
+    `[Token Lens] #${item.roundIndex} · ${item.model || 'Unknown'}`,
+    `- ${isEn ? 'Time' : '时间'}: ${item.timeRangeText || '—'}${item.elapsedText ? ` (${item.elapsedText})` : ''}`,
+    `- ${isEn ? 'Speed' : '速率'}: ${item.rateText || '—'} · TTFT ${item.ttftFirstText || '—'} · ${isEn ? 'Stream' : '流式'} ${item.streamingSecText || '—'} · ${isEn ? 'Tools' : '工具'} ${item.toolSecText || '0.0s'}`,
+    `- ${isEn ? 'Tokens' : '消耗'}: ↑${item.uncachedText} · ${isEn ? 'Cache Read' : '缓存读取'} ${item.cacheReadText} (${item.cacheHitText}) · ↓${item.outputText} (${isEn ? 'Think' : '思考'} ${item.thinkingText} / ${isEn ? 'Resp' : '正文'} ${item.responseText})`,
+  ];
+  if (item.contextUsedText) {
+    const ctxMax = item.contextMaxText ? ` / ${item.contextMaxText}` : '';
+    const ctxPct = item.contextPctText ? ` (${item.contextPctText}${item.contextDeltaText ? ` · ${item.contextDeltaText}` : ''})` : '';
+    lines.push(`- ${isEn ? 'Context' : '上下文'}: ${item.contextUsedText}${ctxMax}${ctxPct}`);
+  }
+  if (item.retryCount > 0) {
+    lines.push(`- ${isEn ? 'Retries' : '重试'}: ${item.retryCount} (+${item.retryText})`);
+  }
+  if (item.subagents?.count > 0) {
+    lines.push(`- ${isEn ? 'Subagents' : '子代理'}: ${item.subagents.count} (${item.subagents.totalText})`);
+  }
+  return lines.join('\n');
+}
+
+function buildResponseTurnReceiptPayload(rt, lang) {
+  const tok = rt.tokens || {};
+  const ctx = rt.context || {};
+  const tm = rt.timing || {};
+  const sub = rt.subagents || { count: 0, totalTokens: 0, items: [] };
+
+  const fmtTok = (n) => (typeof n === 'number' && Number.isFinite(n) ? fmtCompact(n, INTL_UNIT_OPTS) : null);
+  const fmtTokTitle = (n) =>
+    typeof n === 'number' && Number.isFinite(n)
+      ? fmtCompactTitle(n, { unitSystem: 'intl', includeContrast: false })
+      : '';
+
+  const uncachedInput = Number(tok.uncachedInput) || 0;
+  const cacheRead = Number(tok.cacheRead) || 0;
+  const cacheWrite = Number(tok.cacheWrite) || 0;
+  const output = Number(tok.output) || 0;
+  const thinking = Number(tok.thinking) || 0;
+  const response = Number(tok.response) || 0;
+  const totalTokens = Number(tok.total) || uncachedInput + cacheRead + cacheWrite + output;
+
+  const ctxUsed = typeof ctx.usedTokens === 'number' && Number.isFinite(ctx.usedTokens) ? ctx.usedTokens : null;
+  const ctxMax = typeof ctx.maxTokens === 'number' && Number.isFinite(ctx.maxTokens) ? ctx.maxTokens : null;
+  const ctxPct = typeof ctx.usedPercent === 'number' && Number.isFinite(ctx.usedPercent) ? ctx.usedPercent : null;
+  const ctxDelta = typeof ctx.deltaTokens === 'number' && Number.isFinite(ctx.deltaTokens) ? ctx.deltaTokens : null;
+  let contextDeltaText = null;
+  if (ctxDelta !== null && ctxDelta !== 0) {
+    contextDeltaText = `${ctxDelta > 0 ? '+' : '-'}${fmtCompact(Math.abs(ctxDelta), INTL_UNIT_OPTS)}`;
+  }
+
+  const rateVal = typeof rt.streamingTps === 'number' && Number.isFinite(rt.streamingTps) ? rt.streamingTps : null;
+  const elapsedText = formatDurationCompact(rt.wallSec);
+  const timeRangeText = formatClockRangeText(rt.startedAtMs, rt.endedAtMs, rt.isEstimatedTiming);
+
+  const item = {
+    roundIndex: rt.roundIndex,
+    status: rt.status || 'completed',
+    settled: rt.settled !== false,
+    source: rt.source || 'rpc',
+    model: rt.model || 'Unknown',
+    models: Array.isArray(rt.models) ? rt.models : [],
+    startedAt: rt.startedAt || null,
+    endedAt: rt.endedAt || null,
+    startedAtMs: typeof rt.startedAtMs === 'number' ? rt.startedAtMs : null,
+    endedAtMs: typeof rt.endedAtMs === 'number' ? rt.endedAtMs : null,
+    wallSec: typeof rt.wallSec === 'number' && Number.isFinite(rt.wallSec) ? rt.wallSec : null,
+    elapsedText: elapsedText ? `${rt.isEstimatedTiming ? '~' : ''}${elapsedText}` : null,
+    timeRangeText,
+    isEstimatedTiming: Boolean(rt.isEstimatedTiming),
+    isEstimatedSpeed: Boolean(rt.isEstimatedSpeed),
+    streamingTps: rateVal,
+    rateText: rateVal !== null ? `${rt.isEstimatedSpeed ? '~' : ''}${rateVal.toFixed(1)} tok/s` : null,
+    ttftFirstSec: typeof tm.ttftFirstSec === 'number' ? tm.ttftFirstSec : null,
+    ttftFirstText: typeof tm.ttftFirstSec === 'number' ? `${tm.ttftFirstSec.toFixed(2)}s` : null,
+    ttftTotalSec: typeof tm.ttftTotalSec === 'number' ? tm.ttftTotalSec : null,
+    ttftTotalText: typeof tm.ttftTotalSec === 'number' ? `${tm.ttftTotalSec.toFixed(2)}s` : null,
+    streamingSec: typeof tm.streamingSec === 'number' ? tm.streamingSec : null,
+    streamingSecText: formatDurationCompact(tm.streamingSec),
+    toolSec: typeof tm.toolSec === 'number' ? tm.toolSec : 0,
+    toolSecText: formatDurationCompact(tm.toolSec || 0),
+    uncachedInput,
+    uncachedText: fmtTok(uncachedInput) || '0',
+    uncachedTitle: fmtTokTitle(uncachedInput),
+    cacheRead,
+    cacheReadText: fmtTok(cacheRead) || '0',
+    cacheReadTitle: fmtTokTitle(cacheRead),
+    cacheWrite,
+    cacheWriteText: fmtTok(cacheWrite) || '0',
+    output,
+    outputText: fmtTok(output) || '0',
+    outputTitle: fmtTokTitle(output),
+    thinking,
+    thinkingText: fmtTok(thinking) || '0',
+    response,
+    responseText: fmtTok(response) || '0',
+    totalTokens,
+    totalText: fmtTok(totalTokens) || '0',
+    totalTitle: fmtTokTitle(totalTokens),
+    cacheHitRate: typeof rt.cacheHitRate === 'number' && Number.isFinite(rt.cacheHitRate) ? rt.cacheHitRate : null,
+    cacheHitText:
+      typeof rt.cacheHitRate === 'number' && Number.isFinite(rt.cacheHitRate)
+        ? `${Math.round(rt.cacheHitRate * 100)}%`
+        : '—',
+    cacheHitExactText:
+      typeof rt.cacheHitRate === 'number' && Number.isFinite(rt.cacheHitRate)
+        ? `${(rt.cacheHitRate * 100).toFixed(1)}%`
+        : '—',
+    cacheRebuilt: Boolean(rt.cacheRebuilt),
+    retryCount: Number(rt.retryCount) || 0,
+    retryTokens: Number(rt.retryTokens) || 0,
+    retryText: fmtTok(Number(rt.retryTokens) || 0) || '0',
+    contextUsedTokens: ctxUsed,
+    contextMaxTokens: ctxMax,
+    contextUsedText: fmtTok(ctxUsed),
+    contextUsedTitle: fmtTokTitle(ctxUsed),
+    contextMaxText: fmtTok(ctxMax),
+    contextMaxTitle: fmtTokTitle(ctxMax),
+    contextUsedPercent: ctxPct,
+    contextPctText: ctxPct !== null ? `${Math.round(ctxPct)}%` : null,
+    contextExactPctText: ctxPct !== null ? `${ctxPct.toFixed(1)}%` : null,
+    contextDeltaTokens: ctxDelta,
+    contextDeltaText,
+    alertLevel: ctx.alertLevel || 'normal',
+    llmCallCount: Number(rt.llmCallCount) || 1,
+    tools: Array.isArray(rt.tools) ? rt.tools.slice(0, 8) : [],
+    subagents: {
+      count: Number(sub.count) || 0,
+      totalTokens: Number(sub.totalTokens) || 0,
+      totalText: fmtTok(Number(sub.totalTokens) || 0) || '0',
+      totalTitle: fmtTokTitle(Number(sub.totalTokens) || 0),
+      items: (Array.isArray(sub.items) ? sub.items : []).slice(0, 6).map((s) => ({
+        role: String(s.role || 'Subagent').slice(0, 40),
+        model: s.model ? String(s.model).slice(0, 48) : null,
+        totalTokens: Number(s.totalTokens) || 0,
+        totalText: fmtTok(Number(s.totalTokens) || 0) || '0',
+        totalTitle: fmtTokTitle(Number(s.totalTokens) || 0),
+      })),
+    },
+  };
+
+  item.markdownReceipt = buildMarkdownTurnReceipt(item, lang);
+  return item;
+}
+
 /**
  * 组装供输入框内嵌状态栏与新对话概览看板消费的轻量脱敏视图模型（遵循 ADR-0007 单位分流）。
  *
@@ -337,6 +527,13 @@ export function buildInlineStatePayload({
     };
   }
 
+  const responseTurns =
+    hasConversation && safePrefs.inlineStatus.showTurnReceipt && Array.isArray(snapshot?.responseTurns)
+      ? snapshot.responseTurns
+          .slice(-MAX_INLINE_RECEIPTS)
+          .map((rt) => buildResponseTurnReceiptPayload(rt, safePrefs.lang))
+      : [];
+
   return {
     ok: true,
     hasConversation,
@@ -345,6 +542,7 @@ export function buildInlineStatePayload({
     hostTheme: { mode: hostTheme?.mode || snapshot?.hostTheme?.mode || 'system' },
     preferences: safePrefs,
     metrics,
+    responseTurns,
     usage: {
       dailyTotalTokens,
       dailyText: dailyTotalTokens !== null ? fmtCompact(dailyTotalTokens, unitOpts) : null,
@@ -398,6 +596,7 @@ export class CdpBridge {
     pollIntervalMs = DEFAULT_RECONCILE_MS,
     inlineScriptSource = null,
     inlineOverviewPath = join(__dirname, 'inline-overview.js'),
+    inlineTurnReceiptPath = join(__dirname, 'inline-turn-receipt.js'),
     inlineScriptPath = join(__dirname, 'inline-composer.js'),
     discoverFn = discoverCdpTargets,
     connectFn = CdpClient.connect,
@@ -415,6 +614,9 @@ export class CdpBridge {
       const chunks = [];
       if (inlineOverviewPath && existsSync(inlineOverviewPath)) {
         chunks.push(readFileSync(inlineOverviewPath, 'utf8'));
+      }
+      if (inlineTurnReceiptPath && existsSync(inlineTurnReceiptPath)) {
+        chunks.push(readFileSync(inlineTurnReceiptPath, 'utf8'));
       }
       chunks.push(readFileSync(inlineScriptPath, 'utf8'));
       this.#scriptSource = chunks.join('\n;\n');

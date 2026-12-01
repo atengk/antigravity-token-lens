@@ -122,6 +122,14 @@ _Avoid_: 告警日志、错误提示
 
 ### 宿主内嵌视图 (Host Inline Views)
 
+**Response Turn（响应回合）**:
+用户发起一次输入请求后，Agent 经历一次或多次模型调用与工具执行、直至产出最终答复的完整交互轮次。
+_Avoid_: 单次模型调用、整个会话
+
+**Turn Receipt（回合回执）**:
+紧贴单条已完成 `Response Turn` 回复左下角展示的只读历史账单与详情视图，记录该回合不可变的执行时间范围、耗时、吞吐率、Token 构成、缓存命中与当时上下文水位。
+_Avoid_: 全局实时状态栏、历史配额余量、单步模型明细
+
 **Inline Composer Status Bar（内嵌状态栏）**:
 直接嵌入 Antigravity 主聊天输入框底部工具栏的紧凑型实时指标胶囊，与右侧辅助面板共享同一套 `Context Used`、`Host Effective Limit`、吞吐率与 `Quota Group` 语义口径。
 _Avoid_: 桌面悬浮窗、独立指标口径、客户端源码补丁
