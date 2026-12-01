@@ -37,6 +37,8 @@
       wdLsDown: 'LS 失联',
       bgRunning: '后台 {n} 运行中',
       openPanel: '面板 ↗',
+      switchPanel: '切至面板 ↗',
+      openSettingsTitle: '打开 Token Lens 内嵌状态栏设置',
       quotaTitle: '配额概览',
       quotaOfflineTitle: '配额服务暂未就绪（离线降级）',
       quotaOfflineDesc: '已按规则屏蔽过期历史余额，左侧本地用量账本不受影响。',
@@ -91,6 +93,8 @@
       wdLsDown: 'LS Down',
       bgRunning: '{n} running',
       openPanel: 'Panel ↗',
+      switchPanel: 'Switch Panel ↗',
+      openSettingsTitle: 'Open Token Lens Inline Bar Settings',
       quotaTitle: 'Quota Overview',
       quotaOfflineTitle: 'Quota service unavailable (offline)',
       quotaOfflineDesc: 'Stale quota balances are hidden; local Usage Ledger remains available.',
@@ -997,6 +1001,7 @@
     detectTheme,
     formatCountdown,
     findHostAuxPaneTrigger,
+    auxPaneCtrl = null,
     onQueryChange,
   }) {
     let hostEl = null;
@@ -1205,7 +1210,7 @@
       return null;
     };
 
-    const renderHeader = (state, dict) => {
+    const renderHeader = (state, dict, auxState = null) => {
       const ov = state.overview || {};
       const q = state.quota || {};
       const acct = ov.account || {};
@@ -1269,15 +1274,40 @@
         right.appendChild(runItem);
       }
 
-      const hostTrigger = typeof findHostAuxPaneTrigger === 'function' ? findHostAuxPaneTrigger(doc) : null;
-      if (hostTrigger) {
-        const openBtn = el('button', 'ov-open-btn', dict.openPanel);
-        openBtn.type = 'button';
-        openBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          hostTrigger.click();
-        });
-        right.appendChild(openBtn);
+      if (auxPaneCtrl && typeof auxPaneCtrl.inspect === 'function') {
+        const curAux = auxState || auxPaneCtrl.inspect();
+        if (curAux?.status === 'closed' || curAux?.status === 'open-inactive') {
+          const openLabel = curAux.status === 'open-inactive' ? dict.switchPanel : dict.openPanel;
+          const openBtn = el('button', 'ov-open-btn', openLabel);
+          openBtn.type = 'button';
+          openBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void auxPaneCtrl.activate?.();
+          });
+          right.appendChild(openBtn);
+        }
+        if (curAux?.status && curAux.status !== 'unavailable') {
+          const gearBtn = el('button', 'ov-open-btn', '⚙');
+          gearBtn.type = 'button';
+          gearBtn.title = dict.openSettingsTitle;
+          gearBtn.setAttribute('aria-label', dict.openSettingsTitle);
+          gearBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void auxPaneCtrl.openSettings?.('inline');
+          });
+          right.appendChild(gearBtn);
+        }
+      } else {
+        const hostTrigger = typeof findHostAuxPaneTrigger === 'function' ? findHostAuxPaneTrigger(doc) : null;
+        if (hostTrigger) {
+          const openBtn = el('button', 'ov-open-btn', dict.openPanel);
+          openBtn.type = 'button';
+          openBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hostTrigger.click();
+          });
+          right.appendChild(openBtn);
+        }
       }
 
       header.appendChild(right);
@@ -1500,6 +1530,7 @@
       const theme = typeof detectTheme === 'function' ? detectTheme(doc, win, state.hostTheme) : 'light';
       const isDark = theme === 'dark';
       rootWrap.setAttribute('data-theme', theme);
+      const auxState = auxPaneCtrl && typeof auxPaneCtrl.inspect === 'function' ? auxPaneCtrl.inspect() : null;
 
       const renderKey = JSON.stringify({
         lang,
@@ -1509,6 +1540,7 @@
         m: state.composerModel || null,
         q: state.quota || null,
         ov: state.overview || null,
+        aux: auxState?.status || null,
       });
       if (renderKey === lastRenderKey && rootWrap.childNodes?.length > 0) {
         return;
@@ -1517,7 +1549,7 @@
 
       stopCountdown();
       rootWrap.replaceChildren();
-      rootWrap.appendChild(renderHeader(state, dict));
+      rootWrap.appendChild(renderHeader(state, dict, auxState));
 
       const grid = el('div', 'ov-editorial-grid');
       grid.append(renderUsagePane(state, dict, isDark), renderQuotaPane(state, dict));

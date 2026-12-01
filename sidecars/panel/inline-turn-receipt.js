@@ -24,6 +24,7 @@
   const THUMBS_UP_RE = /(?:thumb[-_\s]?up|thumbs[-_\s]?up|good|helpful|upvote|赞|点赞|好评)/i;
   const THUMBS_DOWN_RE = /(?:thumb[-_\s]?down|thumbs[-_\s]?down|bad|unhelpful|downvote|dislike|踩|点踩|差评)/i;
   const COPY_BTN_RE = /(?:copy|复制)/i;
+  const USER_ACTION_BTN_RE = /(?:undo|revert|restore|rollback|withdraw|rotate-ccw|corner-up-left|\bedit\b|撤销|撤回|回退|还原|恢复|编辑)/i;
 
   const RECEIPT_I18N = {
     'zh-CN': {
@@ -205,12 +206,23 @@
     return false;
   }
 
-  function isInsideUserMessage(el) {
+  function isInsideUserMessage(el, stopAt = null) {
     let cur = el;
-    for (let i = 0; i < 6 && cur; i++) {
+    for (let i = 0; i < 10 && cur && cur !== stopAt; i++) {
       const testId = String(cur.getAttribute?.('data-testid') || '');
-      if (/user[-_]?message/i.test(testId)) return true;
-      if (/assistant[-_]?message|conversation[-_]?turn/i.test(testId)) return false;
+      const roleAttr = String(
+        cur.getAttribute?.('data-role') ||
+          cur.getAttribute?.('data-author') ||
+          cur.getAttribute?.('data-sender') ||
+          cur.getAttribute?.('data-message-author') ||
+          '',
+      );
+      if (/user[-_]?(?:message|prompt|bubble|query)/i.test(testId) || /^(?:user|human)$/i.test(roleAttr.trim())) {
+        return true;
+      }
+      if (/assistant[-_]?message|conversation[-_]?turn/i.test(testId) || /^(?:assistant|model|bot)$/i.test(roleAttr.trim())) {
+        return false;
+      }
       cur = cur.parentElement;
     }
     return false;
@@ -310,6 +322,42 @@
     return parseRelativeAgeSec(text) !== null;
   }
 
+  function isTimeBeforeButtons(row, timeEl, buttons) {
+    if (!row || !timeEl || !Array.isArray(buttons) || buttons.length === 0) return false;
+    const timeRect = getRectSafe(timeEl);
+    const btnRects = buttons.map(getRectSafe).filter((r) => r && r.width > 0 && r.height > 0);
+    if (timeRect && timeRect.width > 0 && timeRect.height > 0 && btnRects.length > 0) {
+      const minBtnLeft = Math.min(...btnRects.map((r) => r.left));
+      const maxBtnRight = Math.max(...btnRects.map((r) => r.right));
+      if (timeRect.right <= minBtnLeft + 4) return true;
+      if (timeRect.left >= maxBtnRight - 4) return false;
+    }
+
+    const btnSet = new Set(buttons);
+    const stack = [...(row.children || [])].reverse();
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (node === timeEl) return true;
+      if (btnSet.has(node)) return false;
+      const children = node.children || [];
+      for (let i = children.length - 1; i >= 0; i--) {
+        stack.push(children[i]);
+      }
+    }
+    return false;
+  }
+
+  function isRightAlignedRow(row, chatPane) {
+    const rowRect = getRectSafe(row);
+    const chatRect = getRectSafe(chatPane);
+    if (!rowRect || !chatRect || chatRect.width < 240 || rowRect.width <= 0) return false;
+    if (rowRect.width >= chatRect.width * 0.55) return false;
+    const leftGap = rowRect.left - chatRect.left;
+    const rightGap = chatRect.right - rowRect.right;
+    return leftGap > rightGap + 60 && rowRect.left > chatRect.left + chatRect.width * 0.45;
+  }
+
   /**
    * 在聊天主画布内定位所有已渲染的 AI 回复左下角页脚行（`[Copy][ThumbsUp][ThumbsDown] <time>`）。
    *
@@ -332,7 +380,7 @@
       if (!isElementVisible(timeEl)) continue;
       if (composerDock && (composerDock.contains?.(timeEl) || timeEl.contains?.(composerDock))) continue;
       if (!isRelativeTimeLeaf(timeEl)) continue;
-      if (isInsideUserMessage(timeEl)) continue;
+      if (isInsideUserMessage(timeEl, chatPane)) continue;
 
       // 优先选择最贴近时间戳文本的叶子节点（跳过包裹外层）
       const childWithSameText = [...(timeEl.children || [])].some((ch) => isRelativeTimeLeaf(ch));
@@ -356,12 +404,24 @@
 
           let hasThumb = false;
           let hasCopy = false;
+          let hasUserActionBtn = false;
           let compactIconCount = 0;
           for (const btn of buttons) {
             const probe = getButtonProbeText(btn);
             if (THUMBS_UP_RE.test(probe) || THUMBS_DOWN_RE.test(probe)) hasThumb = true;
             if (COPY_BTN_RE.test(probe)) hasCopy = true;
+            if (USER_ACTION_BTN_RE.test(probe)) hasUserActionBtn = true;
             if (isCompactIconButton(btn)) compactIconCount++;
+          }
+
+          // 用户消息页脚典型特征为右对齐或时间戳在 [Copy][Undo/Edit] 左侧且无赞踩按钮，命中时立即中止以免误攀升至外层回合容器
+          const looksLikeUserFooter =
+            !hasThumb &&
+            (hasUserActionBtn ||
+              isRightAlignedRow(row, chatPane) ||
+              (compactIconCount < 3 && isTimeBeforeButtons(row, timeEl, buttons)));
+          if (looksLikeUserFooter) {
+            break;
           }
 
           if (hasThumb || (hasCopy && compactIconCount >= 2) || compactIconCount >= 3) {
@@ -392,24 +452,38 @@
    * @param {Array<object>} anchors 按页面自上而下顺序发现的页脚锚点
    * @param {Array<object>} responseTurns 按时间正序排列的 Response Turn 数组
    * @param {number} [nowMs=Date.now()] 当前毫秒时间戳
+   * @param {{ isRunning?: boolean }} [options] 对齐选项（当前会话是否仍在运行）
    * @return {Array<{ anchor: object, turn: object }>}
    */
-  function alignAnchorsToResponseTurns(anchors, responseTurns, nowMs = Date.now()) {
+  function alignAnchorsToResponseTurns(anchors, responseTurns, nowMs = Date.now(), { isRunning = false } = {}) {
     if (!Array.isArray(anchors) || !Array.isArray(responseTurns) || anchors.length === 0 || responseTurns.length === 0) {
       return [];
     }
 
     let candidateTurns = responseTurns;
+    let candidateAnchors = anchors;
     const lastTurn = responseTurns[responseTurns.length - 1];
     const lastAnchor = anchors[anchors.length - 1];
+    const hasActiveRun = Boolean(isRunning) || Boolean(lastTurn && lastTurn.settled === false);
 
     // 若最新回合仍在运行或尚未结算，先判断界面末尾是否尚未渲染该轮页脚
     if (lastTurn && lastTurn.settled === false) {
+      const elapsedSinceStartSec =
+        typeof lastTurn.startedAtMs === 'number' && Number.isFinite(lastTurn.startedAtMs)
+          ? Math.max(0, (nowMs - lastTurn.startedAtMs) / 1000)
+          : null;
+      const withinRunningStartWindow =
+        elapsedSinceStartSec === null ||
+        lastAnchor.relativeAgeSec === null ||
+        lastAnchor.relativeAgeSec <= elapsedSinceStartSec + 150;
       const lastAnchorMatchesRunningTail =
         anchors.length === responseTurns.length &&
-        (lastAnchor.relativeAgeSec === null || lastAnchor.relativeAgeSec <= 45) &&
-        typeof lastTurn.startedAtMs === 'number' &&
-        nowMs - lastTurn.startedAtMs <= 180_000;
+        withinRunningStartWindow &&
+        (lastAnchor.relativeAgeSec === null ||
+          lastAnchor.relativeAgeSec <= 45 ||
+          (elapsedSinceStartSec !== null
+            ? lastAnchor.relativeAgeSec <= Math.max(150, elapsedSinceStartSec * 1.45 + 120)
+            : isRelativeAgeCompatible(lastAnchor.relativeAgeSec, lastTurn.endedAtMs, nowMs)));
 
       if (!lastAnchorMatchesRunningTail) {
         candidateTurns = responseTurns.slice(0, -1);
@@ -418,26 +492,38 @@
 
     if (candidateTurns.length === 0) return [];
 
+    // 最新回合处于预检或流式空档时，界面若已渲染 1 个末尾占位页脚，仅剔除该末尾运行态锚点而不误清空历史回执
+    if (hasActiveRun && candidateAnchors.length === candidateTurns.length + 1) {
+      const tailAnchor = candidateAnchors[candidateAnchors.length - 1];
+      if (tailAnchor && (tailAnchor.relativeAgeSec === null || tailAnchor.relativeAgeSec <= 60)) {
+        candidateAnchors = candidateAnchors.slice(0, -1);
+      }
+    }
+
     // 若页面页脚数量多于已知回合数，说明存在未追踪卡片或异常重复页脚，宁可全部跳过避免错位
-    if (anchors.length > candidateTurns.length) {
+    if (candidateAnchors.length > candidateTurns.length) {
       return [];
     }
 
     const pairs = [];
     let tIdx = candidateTurns.length - 1;
-    let aIdx = anchors.length - 1;
+    let aIdx = candidateAnchors.length - 1;
 
     while (aIdx >= 0 && tIdx >= 0) {
-      const anchor = anchors[aIdx];
+      const anchor = candidateAnchors[aIdx];
       const turn = candidateTurns[tIdx];
+
+      if (turn.settled === false) {
+        aIdx--;
+        tIdx--;
+        continue;
+      }
 
       if (!isRelativeAgeCompatible(anchor.relativeAgeSec, turn.endedAtMs, nowMs)) {
         break;
       }
 
-      if (turn.settled !== false) {
-        pairs.push({ anchor, turn });
-      }
+      pairs.push({ anchor, turn });
       aIdx--;
       tIdx--;
     }
@@ -1079,7 +1165,9 @@
       const lang = prefs?.lang === 'en' ? 'en' : 'zh-CN';
       const theme = detectTheme(doc, win, state.hostTheme);
       const anchors = findAssistantFooterAnchors(doc, composerRoot);
-      const pairs = alignAnchorsToResponseTurns(anchors, state.responseTurns);
+      const pairs = alignAnchorsToResponseTurns(anchors, state.responseTurns, Date.now(), {
+        isRunning: Boolean(state?.metrics?.isRunning),
+      });
       const activeRows = new Set();
 
       for (const { anchor, turn } of pairs) {

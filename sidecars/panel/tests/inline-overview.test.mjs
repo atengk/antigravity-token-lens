@@ -735,3 +735,74 @@ test('当宿主 [data-testid="home-greeting"] 作为大容器包裹 .home-greeti
   ctrl.destroy();
   assert.equal(homeGreetingWrap.getAttribute('data-tl-upper-zone'), null);
 });
+
+test('createOverviewController 接入 auxPaneCtrl 时严格单向唤醒并在 open-active 隐藏面板按钮、保留设置入口', () => {
+  const ov = loadOverviewModule();
+  const { doc, chatPane, composerRoot } = buildFakeChatDom();
+  const win = { setInterval: () => 1, clearInterval: () => {} };
+
+  let currentStatus = 'open-active';
+  let activatedCount = 0;
+  let openedSettingsTabs = [];
+
+  const ctrl = ov.createOverviewController({
+    doc,
+    win,
+    detectTheme: () => 'light',
+    formatCountdown: () => '1h',
+    auxPaneCtrl: {
+      inspect: () => ({ status: currentStatus }),
+      activate: () => {
+        activatedCount++;
+      },
+      openSettings: (tab) => {
+        openedSettingsTabs.push(tab);
+      },
+    },
+    onQueryChange: () => {},
+  });
+
+  const sampleState = {
+    ok: true,
+    hasConversation: false,
+    composerModel: 'Gemini 4 Hydrogen (Medium)',
+    quota: { available: false, groups: [] },
+    overview: {
+      preChatContext: { modelDisplay: 'Gemini 4 Hydrogen', maxText: '512.0K', maxSource: 'reference' },
+      watchdog: { enabled: true, running: true, lsHealthy: true, activeIncidents: [] },
+      runningOthers: { count: 0, titles: [] },
+      usage: { period: 'day', seriesPeriod: 'day', selectedKey: '2026-12-01', selected: { totalText: '0', turns: 0 }, series: [], byModel: [] },
+    },
+  };
+  const prefs = { lang: 'zh-CN', inlineStatus: { enabled: true, showEmptyOverview: true } };
+
+  // 1) open-active: 隐藏 "面板 ↗" 防止误关，但保留 ⚙ 设置按钮
+  ctrl.sync({ state: sampleState, prefs, failCount: 0, composerRoot });
+  const hostEl = chatPane.children.find((c) => c.id === ov.OVERVIEW_HOST_ID);
+  const btnsActive = hostEl.shadowRoot.querySelectorAll('button').filter((b) => b.className.includes('ov-open-btn'));
+  assert.equal(btnsActive.some((b) => b.textContent.includes('面板')), false);
+  const gearBtn = btnsActive.find((b) => b.textContent === '⚙');
+  assert.ok(gearBtn);
+  gearBtn.click();
+  assert.deepEqual(openedSettingsTabs, ['inline']);
+
+  // 2) open-inactive: 显示 "切至面板 ↗" 且点击切回
+  currentStatus = 'open-inactive';
+  ctrl.sync({ state: sampleState, prefs, failCount: 0, composerRoot });
+  const btnsInactive = hostEl.shadowRoot.querySelectorAll('button').filter((b) => b.className.includes('ov-open-btn'));
+  const switchBtn = btnsInactive.find((b) => b.textContent === '切至面板 ↗');
+  assert.ok(switchBtn);
+  switchBtn.click();
+  assert.equal(activatedCount, 1);
+
+  // 3) closed: 显示 "面板 ↗" 且点击触发打开
+  currentStatus = 'closed';
+  ctrl.sync({ state: sampleState, prefs, failCount: 0, composerRoot });
+  const btnsClosed = hostEl.shadowRoot.querySelectorAll('button').filter((b) => b.className.includes('ov-open-btn'));
+  const openBtn = btnsClosed.find((b) => b.textContent === '面板 ↗');
+  assert.ok(openBtn);
+  openBtn.click();
+  assert.equal(activatedCount, 2);
+
+  ctrl.destroy();
+});

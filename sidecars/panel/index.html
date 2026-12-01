@@ -34,8 +34,8 @@
         <button id="btn-copy-summary" class="tl-btn tl-btn-icon" type="button" aria-label="复制摘要" title="复制摘要">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="4.5" width="7.5" height="9" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 4.5V3.4A1.4 1.4 0 0 0 9.1 2H4.4A1.4 1.4 0 0 0 3 3.4v7.2A1.4 1.4 0 0 0 4.4 12h1.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
         </button>
-        <button id="btn-settings" class="tl-btn tl-btn-icon" type="button" aria-label="上限与阈值设置" title="上限与阈值设置">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <button id="btn-settings" class="tl-btn tl-btn-icon" type="button" aria-label="打开 Token Lens 设置" title="打开 Token Lens 设置（上下文阈值 / 可用性巡检 / 内嵌状态栏）">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.6 2.1h2.8l.4 1.5a4.6 4.6 0 0 1 1.1.6l1.4-.5 1.4 2.4-1.1 1a4.7 4.7 0 0 1 0 1.8l1.1 1-1.4 2.4-1.4-.5a4.6 4.6 0 0 1-1.1.6l-.4 1.5H6.6l-.4-1.5a4.6 4.6 0 0 1-1.1-.6l-1.4.5-1.4-2.4 1.1-1a4.7 4.7 0 0 1 0-1.8l-1.1-1 1.4-2.4 1.4.5a4.6 4.6 0 0 1 1.1-.6z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.95" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
         </button>
         <button id="btn-lang" class="tl-btn tl-btn-text" type="button">EN</button>
         <button id="btn-refresh" class="tl-btn tl-btn-icon" type="button" aria-label="立即刷新" title="立即刷新">
@@ -87,7 +87,7 @@
     <!-- 可展开设置面板 -->
     <section id="settings-drawer" class="tl-card tl-settings hidden">
       <div class="tl-card-head">
-        <span id="lbl-settings-title" class="tl-card-title">上限与预警设置</span>
+        <span id="lbl-settings-title" class="tl-card-title">Token Lens 设置</span>
         <button id="btn-close-settings" class="tl-btn tl-btn-text" type="button">✕</button>
       </div>
       <div class="tl-settings-tabs" role="tablist">
@@ -254,6 +254,10 @@
           <input id="input-inline-quota" type="checkbox">
           <span id="lbl-inline-quota">常驻展示当前模型配额 (5h / 周)</span>
         </label>
+        <label id="row-inline-quota-reset-bar" class="tl-check-row tl-check-sub">
+          <input id="input-inline-quota-reset-bar" type="checkbox">
+          <span id="lbl-inline-quota-reset-bar">常驻展示配额刷新倒计时微钟 (5h / 周)</span>
+        </label>
 
         <label class="tl-field">
           <span id="lbl-inline-port">CDP 调试端口覆盖（可选）</span>
@@ -318,7 +322,7 @@
 
         <div id="ctx-alert-banner" class="tl-alert hidden">
           <span id="ctx-alert-text">--</span>
-          <button id="btn-copy-compact" class="tl-btn tl-btn-compact" type="button">/compact</button>
+          <button id="btn-copy-compact" class="tl-btn tl-btn-compact" type="button">复制 /compact</button>
         </div>
 
         <!-- 上下文结构迷你分段条 -->

@@ -12,18 +12,22 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-12-01-11';
+  const SCRIPT_VERSION = '2026-12-01-14';
   const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
   const PREHIDE_FAILSAFE_MS = 1600;
   const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';
   const HOME_ACTIVE_MSG_RE =
     '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i]';
-  const CALL_TIMEOUT_MS = 3500;
+  const CALL_TIMEOUT_MS = 12000;
+  const MAX_STALE_FAIL_COUNT = 6;
+  const MAX_BAR_HIDE_FAIL_COUNT = 24;
+  const QUOTA_STALE_GRACE_MS = 10 * 60 * 1000;
 
   const I18N = {
     'zh-CN': {
       usagePrefix: '累计',
       dailyPrefix: '今日',
+      ctxPrefix: '上下文',
       quotaPrefix: '配额',
       rateUnit: 'tok/s',
       win5h: '5h',
@@ -41,7 +45,12 @@
       popQuotaFull: '满额待激活',
       popResetIn: '后重置',
       btnCompact: '填入 /compact',
+      btnCompactDraftCopied: '已有草稿·已复制',
+      btnCompactDraftOnly: '已有草稿，请先清空',
       btnOpenPanel: '打开 Token Lens',
+      btnSwitchPanel: '切至 Token Lens',
+      btnOpenSettingsTitle: '打开 Token Lens 内嵌状态栏设置',
+      quotaResetRefreshing: '待刷新',
       statusRunning: '生成中',
       statusRpc: 'RPC',
       statusTranscript: '离线',
@@ -50,6 +59,7 @@
     en: {
       usagePrefix: 'Tot',
       dailyPrefix: 'Today',
+      ctxPrefix: 'Ctx',
       quotaPrefix: 'Quota',
       rateUnit: 'tok/s',
       win5h: '5h',
@@ -67,7 +77,12 @@
       popQuotaFull: 'Full · idle',
       popResetIn: 'to reset',
       btnCompact: 'Insert /compact',
+      btnCompactDraftCopied: 'Draft kept · Copied',
+      btnCompactDraftOnly: 'Draft kept · Clear first',
       btnOpenPanel: 'Open Token Lens',
+      btnSwitchPanel: 'Switch to Token Lens',
+      btnOpenSettingsTitle: 'Open Token Lens Inline Bar Settings',
+      quotaResetRefreshing: 'Refreshing',
       statusRunning: 'Running',
       statusRpc: 'RPC',
       statusTranscript: 'Offline',
@@ -102,16 +117,23 @@
     return tokens.some((item) => EXCLUDED_CHAIN_RE.test(String(item || '')));
   }
 
+  const QUOTA_WINDOW_DURATION_SEC = {
+    '5h': 5 * 3600,
+    weekly: 7 * 86400,
+  };
+
   function computeCollapseFlags(width, inlinePrefs = {}) {
     const enabledRate = inlinePrefs.showRate !== false;
     const enabledUsage = inlinePrefs.showUsage !== false;
     const enabledContext = inlinePrefs.showContext !== false;
     const enabledQuota = inlinePrefs.showQuota !== false;
+    const enabledQuotaResetBar = enabledQuota && inlinePrefs.showQuotaResetBar !== false;
 
     const w = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 720;
-    // 优先级：上下文 > 配额 > 会话/今日用量 > 生成速率
+    // 优先级：上下文 > 配额数字 > 配额刷新进度条 > 会话/今日用量 > 生成速率
     const hideRate = w < 480;
     const hideUsage = w < 390;
+    const hideResetBar = w < 390;
     const compactQuota = w < 330;
 
     return {
@@ -119,16 +141,160 @@
       usage: enabledUsage && !hideUsage,
       context: enabledContext,
       quota: enabledQuota,
+      quotaResetBar: enabledQuotaResetBar && !hideResetBar,
       compactQuota,
     };
   }
 
+  function computeQuotaResetProgress(bucket, nowMs = Date.now(), receivedAtMs = nowMs) {
+    if (!bucket || bucket.isIdleFull) {
+      return { isIdleFull: true, liveSec: null, remainingRatio: null, elapsedRatio: null, needsRefresh: false };
+    }
+    let liveSec = null;
+    if (typeof bucket.resetTime === 'string' && bucket.resetTime) {
+      const targetMs = Date.parse(bucket.resetTime);
+      if (Number.isFinite(targetMs)) {
+        liveSec = Math.max(0, (targetMs - nowMs) / 1000);
+      }
+    }
+    if (liveSec === null && typeof bucket.resetsInSec === 'number' && Number.isFinite(bucket.resetsInSec)) {
+      const elapsedSinceFetch = Math.max(0, (nowMs - (receivedAtMs || nowMs)) / 1000);
+      liveSec = Math.max(0, bucket.resetsInSec - elapsedSinceFetch);
+    }
+    const winKey = String(bucket.window || '').toLowerCase();
+    const totalSec = QUOTA_WINDOW_DURATION_SEC[winKey] || null;
+    const remainingRatio =
+      liveSec !== null && totalSec ? Math.max(0, Math.min(1, liveSec / totalSec)) : null;
+    // 环形进度表示周期内“走向下次重置的已推进比例”（0% 刚开局 -> 100% 即将/已重置），避免与剩余额度混淆
+    const elapsedRatio =
+      remainingRatio !== null
+        ? Math.max(0, Math.min(1, 1 - remainingRatio))
+        : typeof bucket.timeElapsedPct === 'number' && Number.isFinite(bucket.timeElapsedPct)
+          ? Math.max(0, Math.min(1, bucket.timeElapsedPct / 100))
+          : null;
+
+    return {
+      isIdleFull: false,
+      liveSec,
+      remainingRatio,
+      elapsedRatio,
+      needsRefresh: liveSec !== null && liveSec <= 0,
+    };
+  }
+
+  function isDomNodeVisible(el) {
+    if (!el) return false;
+    if (el.offsetParent === null) {
+      const rects = typeof el.getClientRects === 'function' ? el.getClientRects() : null;
+      if (!rects || rects.length === 0) return false;
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect && rect.width === 0 && rect.height === 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 检查目标节点及其祖先链路是否均真实可见（识别缓存隐藏标签页、inert 或 CSS 隐藏态）。
+   *
+   * @param {Element|null} el 待检测元素
+   * @param {Document} [doc=root.document] 文档对象
+   * @param {Window} [win=root] 窗口对象
+   * @return {boolean}
+   */
+  function isElementChainVisible(el, doc = root.document, win = root) {
+    if (!el) return false;
+    if (typeof doc?.contains === 'function' && !doc.contains(el)) return false;
+    if (!isDomNodeVisible(el)) return false;
+    let cur = el;
+    let depth = 0;
+    while (cur && cur !== doc?.body && cur !== doc?.documentElement && depth < 18) {
+      if (cur.hidden === true || cur.inert === true) return false;
+      if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+      if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return false;
+      try {
+        const cs = win?.getComputedStyle?.(cur);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) {
+          return false;
+        }
+      } catch {
+        // 忽略跨文档计算样式访问异常
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return true;
+  }
+
+  function readComposerPlainText(inputEl) {
+    if (!inputEl) return '';
+    const tag = String(inputEl.tagName || '').toUpperCase();
+    const raw =
+      tag === 'TEXTAREA' || tag === 'INPUT'
+        ? String(inputEl.value ?? '')
+        : String(inputEl.innerText ?? inputEl.textContent ?? '');
+    return raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
+  }
+
+  function findEditableComposerInput(composerRoot, doc = root.document) {
+    if (!composerRoot?.querySelectorAll) return null;
+    const rawCandidates = [
+      ...composerRoot.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""], [role="textbox"]'),
+    ];
+    const valid = rawCandidates.filter((el) => {
+      if (!el || el.disabled || el.readOnly) return false;
+      if (el.getAttribute?.('aria-disabled') === 'true' || el.getAttribute?.('aria-readonly') === 'true') {
+        return false;
+      }
+      if (hasExcludedAncestor(el)) return false;
+      if (!isDomNodeVisible(el)) return false;
+      let cur = el;
+      while (cur) {
+        if (cur.id === HOST_ID || cur.id === 'tl-empty-overview-host') return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    });
+    if (valid.length === 0) return null;
+    // 若同时存在外层 [role="textbox"] 与内层实际可编辑节点，优先选择最内层真实控件
+    const leaf = valid.find((el) => !valid.some((other) => other !== el && typeof el.contains === 'function' && el.contains(other)));
+    return leaf || valid[0];
+  }
+
+  function applySelectionRange(el, doc, win, collapseToEnd = false) {
+    try {
+      if (!doc?.createRange || !win?.getSelection) return;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      if (collapseToEnd) range.collapse(false);
+      const sel = win.getSelection();
+      sel?.removeAllRanges?.();
+      sel?.addRange?.(range);
+    } catch {
+      // 忽略选区调整异常
+    }
+  }
+
+  function collapseSelectionToEnd(el, doc, win) {
+    applySelectionRange(el, doc, win, true);
+  }
+
+  function selectAllContents(el, doc, win) {
+    applySelectionRange(el, doc, win, false);
+  }
+
   function fillComposerText(inputEl, text, opts = {}) {
     if (!inputEl) return false;
+    const doc = opts.doc || inputEl.ownerDocument || root.document;
+    const win = opts.win || root;
     try {
       if (typeof inputEl.focus === 'function') inputEl.focus();
       const tag = String(inputEl.tagName || '').toUpperCase();
       if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        if (inputEl._valueTracker && typeof inputEl._valueTracker.setValue === 'function') {
+          inputEl._valueTracker.setValue('');
+        }
         const proto =
           typeof root.HTMLTextAreaElement !== 'undefined' && tag === 'TEXTAREA'
             ? root.HTMLTextAreaElement.prototype
@@ -141,19 +307,149 @@
         if (typeof inputEl.setSelectionRange === 'function') {
           inputEl.setSelectionRange(text.length, text.length);
         }
-      } else {
-        inputEl.textContent = text;
+        const inputEvt = opts.createInputEvent
+          ? opts.createInputEvent('input')
+          : typeof win.InputEvent === 'function'
+            ? new win.InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
+            : typeof root.Event === 'function'
+              ? new root.Event('input', { bubbles: true })
+              : { type: 'input' };
+        inputEl.dispatchEvent?.(inputEvt);
+        if (typeof root.Event === 'function') {
+          inputEl.dispatchEvent?.(new root.Event('change', { bubbles: true }));
+        }
+        return true;
       }
 
+      // 针对 contenteditable / Lexical / ProseMirror 等受控富文本编辑器依次尝试标准输入管道
+      selectAllContents(inputEl, doc, win);
+
+      if (typeof doc?.execCommand === 'function') {
+        try {
+          doc.execCommand('insertText', false, text);
+          if (readComposerPlainText(inputEl) === text) {
+            collapseSelectionToEnd(inputEl, doc, win);
+            return true;
+          }
+        } catch {
+          // 降级尝试其他输入路径
+        }
+      }
+
+      if (typeof win?.ClipboardEvent === 'function' && typeof win?.DataTransfer === 'function') {
+        try {
+          const dt = new win.DataTransfer();
+          dt.setData('text/plain', text);
+          const pasteEvt = new win.ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          });
+          inputEl.dispatchEvent?.(pasteEvt);
+          if (readComposerPlainText(inputEl) === text) {
+            collapseSelectionToEnd(inputEl, doc, win);
+            return true;
+          }
+        } catch {
+          // 降级尝试 beforeinput / 文本节点直写
+        }
+      }
+
+      if (typeof win?.InputEvent === 'function') {
+        try {
+          inputEl.dispatchEvent?.(
+            new win.InputEvent('beforeinput', {
+              bubbles: true,
+              cancelable: true,
+              inputType: 'insertText',
+              data: text,
+            }),
+          );
+          if (readComposerPlainText(inputEl) === text) {
+            collapseSelectionToEnd(inputEl, doc, win);
+            return true;
+          }
+        } catch {
+          // 忽略 beforeinput 异常
+        }
+      }
+
+      inputEl.textContent = text;
       const evt = opts.createInputEvent
         ? opts.createInputEvent('input')
-        : typeof root.Event === 'function'
-          ? new root.Event('input', { bubbles: true })
-          : { type: 'input' };
-      if (typeof inputEl.dispatchEvent === 'function') {
-        inputEl.dispatchEvent(evt);
+        : typeof win?.InputEvent === 'function'
+          ? new win.InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
+          : typeof root.Event === 'function'
+            ? new root.Event('input', { bubbles: true })
+            : { type: 'input' };
+      inputEl.dispatchEvent?.(evt);
+      collapseSelectionToEnd(inputEl, doc, win);
+      if (typeof win?.KeyboardEvent === 'function') {
+        inputEl.dispatchEvent?.(new win.KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
       }
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function insertCompactIntoComposer(composerRoot, doc = root.document, win = root, opts = {}) {
+    const inputEl =
+      findEditableComposerInput(composerRoot, doc) ||
+      composerRoot?.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]');
+    if (!inputEl) {
+      return { ok: false, reason: 'input_not_found' };
+    }
+    const existing = readComposerPlainText(inputEl);
+    if (existing !== '' && existing !== '/compact') {
+      return { ok: false, reason: 'has_draft' };
+    }
+    if (existing === '/compact') {
+      inputEl.focus?.();
+      if (typeof inputEl.setSelectionRange === 'function') {
+        inputEl.setSelectionRange(8, 8);
+      } else {
+        collapseSelectionToEnd(inputEl, doc, win);
+      }
+      return { ok: true, mode: 'already_present' };
+    }
+    const ok = fillComposerText(inputEl, '/compact', { ...opts, doc, win });
+    if (!ok) return { ok: false, reason: 'fill_failed' };
+    if (typeof win?.setTimeout === 'function') {
+      win.setTimeout(() => {
+        try {
+          inputEl.focus?.();
+          collapseSelectionToEnd(inputEl, doc, win);
+        } catch {
+          // 忽略二次聚焦异常
+        }
+      }, 0);
+    }
+    return { ok: true, mode: 'inserted' };
+  }
+
+  async function copyPlainTextInHost(text, doc = root.document, win = root) {
+    if (!text) return false;
+    try {
+      if (win?.navigator?.clipboard?.writeText) {
+        await win.navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // 回退 execCommand
+    }
+    if (!doc?.createElement || !doc?.body) return false;
+    try {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      ta.focus?.();
+      ta.select?.();
+      const ok = Boolean(doc.execCommand?.('copy'));
+      ta.remove?.();
+      return ok;
     } catch {
       return false;
     }
@@ -281,46 +577,83 @@
     return null;
   }
 
-  function findComposerMountPoint(doc) {
+  function findComposerMountPoint(doc, win = root) {
     if (!doc?.querySelectorAll) return null;
     const candidates = [];
+    const explicitFooterSet = new Set();
     for (const sel of ['.agy-composer-footer', '[data-testid="input-box-bottom-toolbar"]']) {
-      for (const el of doc.querySelectorAll(sel)) candidates.push(el);
+      for (const el of doc.querySelectorAll(sel)) {
+        explicitFooterSet.add(el);
+        candidates.push(el);
+      }
     }
     for (const trigger of doc.querySelectorAll('[data-testid="model-selector-trigger"]')) {
+      if (!isElementChainVisible(trigger, doc, win)) continue;
       let cur = trigger.parentElement;
-      for (let i = 0; i < 3 && cur; i++) {
+      for (let i = 0; i < 4 && cur; i++) {
         candidates.push(cur);
         cur = cur.parentElement;
       }
     }
 
     const seen = new Set();
+    const activeEl = doc.activeElement || null;
+    let bestMount = null;
+    let bestScore = -1;
+
     for (const toolbar of candidates) {
       if (!toolbar || seen.has(toolbar)) continue;
       seen.add(toolbar);
       if (hasExcludedAncestor(toolbar)) continue;
-      if (toolbar.offsetParent === null && toolbar.getClientRects?.().length === 0) continue;
+      if (!isElementChainVisible(toolbar, doc, win)) continue;
+
+      const isExplicitFooter = explicitFooterSet.has(toolbar);
+      const containsInputDirectly = Boolean(
+        toolbar.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]'),
+      );
+      if (!isExplicitFooter && containsInputDirectly) continue;
 
       let composerRoot = toolbar;
+      let fallbackComposerRoot = null;
       let verified = false;
-      for (let d = 0; d < 5 && composerRoot; d++) {
+      for (let d = 0; d < 6 && composerRoot; d++) {
         const hasModel = Boolean(composerRoot.querySelector?.('[data-testid="model-selector-trigger"]'));
         const hasSend = Boolean(findSendButton(composerRoot));
         const hasInput = Boolean(composerRoot.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]'));
-        if ((hasModel && hasInput) || (hasSend && hasInput) || (hasModel && hasSend)) {
+        if ((hasModel && hasInput) || (hasSend && hasInput)) {
           verified = true;
           break;
         }
+        if (!fallbackComposerRoot && hasModel && hasSend) {
+          fallbackComposerRoot = composerRoot;
+        }
         composerRoot = composerRoot.parentElement;
+      }
+      if (!verified && fallbackComposerRoot) {
+        composerRoot = fallbackComposerRoot;
+        verified = true;
       }
       if (!verified) continue;
 
       const sendBtn = findSendButton(toolbar);
       const insertBeforeNode = resolveInsertBeforeNode(toolbar, sendBtn);
-      return { toolbar, composerRoot, insertBeforeNode };
+      const hasModelInToolbar = Boolean(toolbar.querySelector?.('[data-testid="model-selector-trigger"]'));
+      const hasFocusedInput = Boolean(activeEl && activeEl !== doc.body && composerRoot.contains?.(activeEl));
+      const childCount = toolbar.children?.length || 0;
+      const score =
+        (isExplicitFooter ? 20 : 0) +
+        (hasFocusedInput ? 30 : 0) +
+        (hasModelInToolbar ? 10 : 0) +
+        (sendBtn ? 8 : 0) +
+        (insertBeforeNode ? 6 : 0) +
+        (childCount >= 2 ? 4 : 0);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestMount = { toolbar, composerRoot, insertBeforeNode };
+      }
     }
-    return null;
+    return bestMount;
   }
 
   function extractCascadeIdFromDom(_doc, loc, composerRoot) {
@@ -340,50 +673,411 @@
     return text || null;
   }
 
-  function findHostAuxPaneTrigger(doc) {
-    if (!doc?.querySelectorAll) return null;
-    const selectors = [
-      '[data-testid*="token-lens" i]',
-      'button[aria-label*="Token Lens" i]',
-      'button[title*="Token Lens" i]',
-      '[data-sidecar-id="token-lens"]',
+  const CLOSE_CONTROL_RE = /(?:\b(?:close|dismiss|remove|hide|collapse)\b|关闭|收起|隐藏|移除|×|✕|✖)/i;
+  const ADD_PANE_CONTROL_RE = /(?:\b(?:add|new|open|more|tab|panel|pane|sidecar|plugin)\b|添加|新建|打开|更多|面板)/i;
+  const EXPAND_PANE_RE = /(?:(?:aux|side|right).*?(?:pane|panel)|辅助面板|侧边面板)/i;
+  const IGNORED_SCOPE_ATTRS = ['data-message-id'];
+
+  function isInsideIgnoredAuxScope(el, composerRoot) {
+    let cur = el;
+    while (cur) {
+      if (composerRoot && cur === composerRoot) return true;
+      if (cur.id === HOST_ID || cur.id === 'tl-empty-overview-host') return true;
+      if (cur.getAttribute?.('data-tl-turn-receipt') === '1') return true;
+      for (const attr of IGNORED_SCOPE_ATTRS) {
+        if (cur.getAttribute?.(attr) !== null && cur.getAttribute?.(attr) !== undefined) return true;
+      }
+      const tid = String(cur.getAttribute?.('data-testid') || '');
+      if (/conversation-turn|user-message|assistant-message|sidebar/i.test(tid)) return true;
+      if (String(cur.tagName || '').toUpperCase() === 'NAV') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function readControlProbeText(el, includeClass = false) {
+    if (!el) return '';
+    const parts = [
+      el.getAttribute?.('aria-label') || '',
+      el.getAttribute?.('title') || '',
+      el.getAttribute?.('data-testid') || '',
     ];
-    for (const sel of selectors) {
-      for (const el of doc.querySelectorAll(sel)) {
-        if (el && el.offsetParent !== null) return el;
+    if (includeClass && typeof el.className === 'string') parts.push(el.className);
+    return parts.join(' ');
+  }
+
+  function isCloseOrDismissControl(el) {
+    if (!el) return false;
+    if (CLOSE_CONTROL_RE.test(readControlProbeText(el, true))) return true;
+    const txt = String(el.textContent || '').replace(/\s+/g, '').trim();
+    if (txt === '×' || txt === '✕' || txt === '✖' || txt.toLowerCase() === 'x') return true;
+    // 若位于另一个 role="tab" 内部的子 <button>，通常就是该标签的关闭图标
+    let parent = el.parentElement;
+    while (parent) {
+      if (parent.getAttribute?.('role') === 'tab' && String(el.tagName || '').toUpperCase() === 'BUTTON') {
+        return true;
+      }
+      parent = parent.parentElement;
+    }
+    return false;
+  }
+
+  function isExplicitTabActive(el) {
+    if (!el) return false;
+    if (el.getAttribute?.('aria-selected') === 'true') return true;
+    const cur = el.getAttribute?.('aria-current');
+    if (cur === 'true' || cur === 'page') return true;
+    if (el.getAttribute?.('aria-pressed') === 'true') return true;
+    if (el.getAttribute?.('data-state') === 'active' || el.getAttribute?.('data-active') === 'true') return true;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    return /\b(?:is-active|active|selected|is-selected)\b/i.test(cls) && !/\binactive\b/i.test(cls);
+  }
+
+  function isExplicitTabInactive(el) {
+    if (!el) return false;
+    if (el.getAttribute?.('aria-selected') === 'false') return true;
+    if (el.getAttribute?.('data-state') === 'inactive' || el.getAttribute?.('data-active') === 'false') return true;
+    return false;
+  }
+
+  function collectSiblingTabs(tabEl) {
+    if (!tabEl) return [];
+    let container = tabEl.parentElement;
+    for (let depth = 0; depth < 3 && container; depth++) {
+      if (container.getAttribute?.('role') === 'tablist') break;
+      const directTabs = [...(container.children || [])].filter(
+        (c) => c.tagName === 'BUTTON' || c.getAttribute?.('role') === 'tab',
+      );
+      if (directTabs.length >= 2) break;
+      container = container.parentElement;
+    }
+    if (!container) return [];
+    const list = container.querySelectorAll
+      ? [...container.querySelectorAll('[role="tab"], button, a')]
+      : [...(container.children || [])];
+    return list.filter((item) => item && !isCloseOrDismissControl(item));
+  }
+
+  function hasVisibleTokenLensFrame(doc) {
+    if (!doc?.querySelectorAll) return false;
+    const frames = doc.querySelectorAll(
+      'iframe[title*="Token Lens" i], webview[title*="Token Lens" i], [data-sidecar-id="token-lens"] iframe, [data-sidecar-id="token-lens"] webview',
+    );
+    for (const frame of frames) {
+      if (isDomNodeVisible(frame)) return true;
+    }
+    return false;
+  }
+
+  function resolveTabVisualSignal(tabEl, siblings, win) {
+    if (!win?.getComputedStyle || siblings.length < 2) return null;
+    try {
+      const parseAlpha = (bg) => {
+        if (!bg || bg === 'transparent') return 0;
+        const m = String(bg).match(/rgba?\([^,]+,[^,]+,[^,]+(?:,\s*([\d.]+))?\)/i);
+        if (!m) return 0;
+        return m[1] === undefined ? 1 : Number(m[1]);
+      };
+      const scoreOf = (el) => {
+        const st = win.getComputedStyle(el);
+        const alpha = parseAlpha(st?.backgroundColor);
+        const weight = Number(st?.fontWeight) || (String(st?.fontWeight) === 'bold' ? 700 : 400);
+        return (alpha > 0.03 ? 2 : 0) + (weight >= 600 ? 1 : 0);
+      };
+      const selfScore = scoreOf(tabEl);
+      const otherScores = siblings.filter((s) => s !== tabEl).map(scoreOf);
+      const maxOther = otherScores.length > 0 ? Math.max(...otherScores) : 0;
+      if (selfScore > maxOther) return 'active';
+      if (maxOther > selfScore) return 'inactive';
+    } catch {
+      // 忽略样式计算异常
+    }
+    return null;
+  }
+
+  function findTokenLensTabElement(doc, composerRoot) {
+    if (!doc?.querySelectorAll) return null;
+    const candidates = [
+      ...doc.querySelectorAll(
+        '[data-sidecar-id="token-lens"], [data-testid*="token-lens" i], [role="tab"], button[aria-label*="Token Lens" i], button[title*="Token Lens" i]',
+      ),
+    ];
+    for (const el of candidates) {
+      if (!el || !isDomNodeVisible(el)) continue;
+      if (isInsideIgnoredAuxScope(el, composerRoot)) continue;
+      if (isCloseOrDismissControl(el)) continue;
+      const aria = String(el.getAttribute?.('aria-label') || '');
+      const title = String(el.getAttribute?.('title') || '');
+      const testId = String(el.getAttribute?.('data-testid') || '');
+      const sidecarId = String(el.getAttribute?.('data-sidecar-id') || '');
+      const cleanTxt = cleanModelText(el.textContent || '');
+      const isMatch =
+        sidecarId === 'token-lens' ||
+        /token-lens/i.test(testId) ||
+        /^Token Lens$/i.test(cleanTxt) ||
+        /\bToken Lens\b/i.test(aria) ||
+        /\bToken Lens\b/i.test(title);
+      if (!isMatch) continue;
+      // 如果是在 [role="menu"] 弹出菜单里的菜单项而非 Tab 栏，不要误判为已打开 Tab
+      let parent = el.parentElement;
+      let inMenu = false;
+      while (parent) {
+        const r = parent.getAttribute?.('role');
+        if (r === 'menu' || r === 'listbox') {
+          inMenu = true;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+      if (!inMenu) return el;
+    }
+    return null;
+  }
+
+  function isInTopRightAuxArea(el, win) {
+    if (typeof el.getBoundingClientRect !== 'function') return true;
+    const rect = el.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) return false;
+    const vw = Number(win?.innerWidth) || 1280;
+    return rect.top <= 160 && rect.left >= vw * 0.42;
+  }
+
+  function findHostAuxPaneAddButton(doc, win, composerRoot) {
+    if (!doc?.querySelectorAll) return null;
+    // 1. 先从已有 tablist 同一顶栏中查找末端 "+" 或新建标签按钮
+    for (const tablist of doc.querySelectorAll('[role="tablist"]')) {
+      if (!isDomNodeVisible(tablist) || isInsideIgnoredAuxScope(tablist, composerRoot)) continue;
+      if (!isInTopRightAuxArea(tablist, win)) continue;
+      let container = tablist;
+      for (let d = 0; d < 2 && container; d++) {
+        const btns = [...(container.querySelectorAll?.('button, [role="button"]') || [])];
+        for (const btn of btns) {
+          if (!isDomNodeVisible(btn) || isInsideIgnoredAuxScope(btn, composerRoot) || isCloseOrDismissControl(btn)) continue;
+          if (btn.getAttribute?.('role') === 'tab') continue;
+          const txt = String(btn.textContent || '').replace(/\s+/g, '').trim();
+          if (txt === '+' || ADD_PANE_CONTROL_RE.test(readControlProbeText(btn))) {
+            return btn;
+          }
+        }
+        container = container.parentElement;
+      }
+    }
+
+    // 2. 兜底扫描右上角区域具备显式新建/打开标签语义或纯 "+" 的按钮（绝不误抓输入框左下角 "+"）
+    const explicitSelectors = [
+      'button[aria-label*="Add" i]',
+      'button[aria-label*="New tab" i]',
+      'button[aria-label*="Open" i]',
+      'button[aria-label*="Plugin" i]',
+      'button[aria-label*="Sidecar" i]',
+      'button[title*="Add" i]',
+      'button[title*="New" i]',
+      'button[title*="添加"]',
+      'button[title*="新建"]',
+      '[data-testid*="aux" i][data-testid*="add" i]',
+      '[data-testid*="aux" i][data-testid*="new" i]',
+      'button',
+    ];
+    const seen = new Set();
+    for (const sel of explicitSelectors) {
+      for (const btn of doc.querySelectorAll(sel)) {
+        if (!btn || seen.has(btn)) continue;
+        seen.add(btn);
+        if (!isDomNodeVisible(btn) || isInsideIgnoredAuxScope(btn, composerRoot) || isCloseOrDismissControl(btn)) continue;
+        if (!isInTopRightAuxArea(btn, win)) continue;
+        const txt = String(btn.textContent || '').replace(/\s+/g, '').trim();
+        if (txt === '+' || (sel !== 'button' && ADD_PANE_CONTROL_RE.test(readControlProbeText(btn)))) {
+          return btn;
+        }
       }
     }
     return null;
   }
 
-  function createSvgRing(pct, level) {
+  function findHostAuxPaneExpandButton(doc, win, composerRoot) {
+    if (!doc?.querySelectorAll) return null;
+    for (const btn of doc.querySelectorAll('button, [role="button"]')) {
+      if (!btn || !isDomNodeVisible(btn) || isInsideIgnoredAuxScope(btn, composerRoot) || isCloseOrDismissControl(btn)) continue;
+      if (!isInTopRightAuxArea(btn, win)) continue;
+      if (EXPAND_PANE_RE.test(readControlProbeText(btn))) return btn;
+    }
+    return null;
+  }
+
+  function inspectAuxPaneState(doc, win = root, composerRoot = null) {
+    if (!doc?.querySelectorAll) {
+      return { status: 'unavailable', tabEl: null, addBtn: null, expandBtn: null };
+    }
+    const tabEl = findTokenLensTabElement(doc, composerRoot);
+    if (tabEl) {
+      if (isExplicitTabActive(tabEl) || hasVisibleTokenLensFrame(doc)) {
+        return { status: 'open-active', tabEl, addBtn: null, expandBtn: null };
+      }
+      const siblings = collectSiblingTabs(tabEl);
+      if (isExplicitTabInactive(tabEl) || siblings.some((s) => s !== tabEl && isExplicitTabActive(s))) {
+        return { status: 'open-inactive', tabEl, addBtn: null, expandBtn: null };
+      }
+      const visualSignal = resolveTabVisualSignal(tabEl, siblings, win);
+      if (visualSignal === 'inactive') {
+        return { status: 'open-inactive', tabEl, addBtn: null, expandBtn: null };
+      }
+      // 宁缺毋滥反关闭守卫：若无法确证为非激活态，绝不冒风险点击未知是否 toggle 的标签
+      return { status: 'open-active', tabEl, addBtn: null, expandBtn: null };
+    }
+
+    const addBtn = findHostAuxPaneAddButton(doc, win, composerRoot);
+    if (addBtn) {
+      return { status: 'closed', tabEl: null, addBtn, expandBtn: null };
+    }
+    const expandBtn = findHostAuxPaneExpandButton(doc, win, composerRoot);
+    if (expandBtn) {
+      return { status: 'closed', tabEl: null, addBtn: null, expandBtn };
+    }
+    return { status: 'unavailable', tabEl: null, addBtn: null, expandBtn: null };
+  }
+
+  function findTokenLensMenuItem(doc, composerRoot) {
+    if (!doc?.querySelectorAll) return null;
+    const selectors = [
+      '[role="menu"] [role="menuitem"]',
+      '[role="menu"] button',
+      '[role="listbox"] [role="option"]',
+      '[data-radix-popper-content-wrapper] button',
+      '[data-radix-popper-content-wrapper] [role="menuitem"]',
+      '[role="menuitem"]',
+      '[role="option"]',
+    ];
+    for (const sel of selectors) {
+      for (const item of doc.querySelectorAll(sel)) {
+        if (!item || !isDomNodeVisible(item) || isInsideIgnoredAuxScope(item, composerRoot)) continue;
+        if (isCloseOrDismissControl(item)) continue;
+        const txt = cleanModelText(item.textContent || '');
+        const aria = String(item.getAttribute?.('aria-label') || '');
+        const sidecarId = String(item.getAttribute?.('data-sidecar-id') || '');
+        if (
+          sidecarId === 'token-lens' ||
+          /^Token Lens(?:\s|$)/i.test(txt) ||
+          /^Token Lens(?:\s|$)/i.test(aria)
+        ) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function activateTokenLensPane(doc, win = root, composerRoot = null) {
+    const waitTick = (ms = 35) =>
+      new Promise((resolve) => {
+        if (typeof win?.setTimeout === 'function') win.setTimeout(resolve, ms);
+        else resolve();
+      });
+
+    let state = inspectAuxPaneState(doc, win, composerRoot);
+    if (state.status === 'open-active') {
+      return { ok: true, mode: 'already_active' };
+    }
+    if (state.status === 'open-inactive' && state.tabEl) {
+      state.tabEl.click();
+      return { ok: true, mode: 'switched_tab' };
+    }
+    if (state.status !== 'closed') {
+      return { ok: false, reason: 'unavailable' };
+    }
+
+    if (!state.addBtn && state.expandBtn) {
+      state.expandBtn.click();
+      for (let i = 0; i < 10; i++) {
+        await waitTick(35);
+        state = inspectAuxPaneState(doc, win, composerRoot);
+        if (state.status === 'open-active') return { ok: true, mode: 'expanded_active' };
+        if (state.status === 'open-inactive' && state.tabEl) {
+          state.tabEl.click();
+          return { ok: true, mode: 'expanded_switched' };
+        }
+        if (state.addBtn) break;
+      }
+    }
+
+    if (!state.addBtn) {
+      return { ok: false, reason: 'add_button_not_found' };
+    }
+
+    state.addBtn.click();
+    for (let i = 0; i < 14; i++) {
+      const menuItem = findTokenLensMenuItem(doc, composerRoot);
+      if (menuItem) {
+        menuItem.click();
+        return { ok: true, mode: 'opened_from_menu' };
+      }
+      await waitTick(35);
+    }
+
+    // 未能定位菜单项时温和关闭菜单避免残留浮层
+    if (typeof win?.KeyboardEvent === 'function' && doc?.dispatchEvent) {
+      doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    return { ok: false, reason: 'menu_item_not_found' };
+  }
+
+  function findHostAuxPaneTrigger(doc) {
+    const state = inspectAuxPaneState(doc, root, null);
+    if (state.status === 'open-inactive') return state.tabEl;
+    if (state.status === 'closed') return state.addBtn || state.expandBtn;
+    return null;
+  }
+
+  const RING_RADIUS = 6.5;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+  function computeQuotaRingDashoffset(ratio, circumference = RING_CIRCUMFERENCE) {
+    const clamped = typeof ratio === 'number' && Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+    return Number((circumference * (1 - clamped)).toFixed(2));
+  }
+
+  function createHollowRingSvg({ svgClass, trackClass, fillClass, ratio }) {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = root.document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 18 18');
-    svg.setAttribute('class', 'ring');
+    svg.setAttribute('class', svgClass);
     svg.setAttribute('aria-hidden', 'true');
-
-    const r = 6.5;
-    const c = 2 * Math.PI * r;
-    const clamped = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
 
     const track = root.document.createElementNS(ns, 'circle');
     track.setAttribute('cx', '9');
     track.setAttribute('cy', '9');
-    track.setAttribute('r', String(r));
-    track.setAttribute('class', 'ring-track');
+    track.setAttribute('r', String(RING_RADIUS));
+    track.setAttribute('class', trackClass);
 
     const fill = root.document.createElementNS(ns, 'circle');
     fill.setAttribute('cx', '9');
     fill.setAttribute('cy', '9');
-    fill.setAttribute('r', String(r));
-    fill.setAttribute('class', `ring-fill is-${level || 'normal'}`);
-    fill.setAttribute('stroke-dasharray', `${c.toFixed(2)} ${c.toFixed(2)}`);
-    fill.setAttribute('stroke-dashoffset', (c * (1 - clamped / 100)).toFixed(2));
+    fill.setAttribute('r', String(RING_RADIUS));
+    fill.setAttribute('class', fillClass);
+    fill.setAttribute('stroke-dasharray', `${RING_CIRCUMFERENCE.toFixed(2)} ${RING_CIRCUMFERENCE.toFixed(2)}`);
+    fill.setAttribute('stroke-dashoffset', String(computeQuotaRingDashoffset(ratio)));
     fill.setAttribute('transform', 'rotate(-90 9 9)');
 
     svg.append(track, fill);
-    return svg;
+    return { svg, fill };
+  }
+
+  function createSvgRing(pct, level) {
+    const ratio = typeof pct === 'number' && Number.isFinite(pct) ? pct / 100 : 0;
+    return createHollowRingSvg({
+      svgClass: 'ring',
+      trackClass: 'ring-track',
+      fillClass: `ring-fill is-${level || 'normal'}`,
+      ratio,
+    }).svg;
+  }
+
+  function createQuotaResetRing(ratio) {
+    return createHollowRingSvg({
+      svgClass: 'qring',
+      trackClass: 'qring-track',
+      fillClass: 'qring-fill',
+      ratio,
+    });
   }
 
   const SHADOW_CSS = `
@@ -407,6 +1101,8 @@
       --tl-border: rgba(15, 23, 42, 0.14);
       --tl-soft: rgba(15, 23, 42, 0.045);
       --tl-track: rgba(148, 163, 184, 0.28);
+      --tl-qring-track: rgba(148, 163, 184, 0.24);
+      --tl-qring-fill: rgba(8, 145, 178, 0.82);
       --tl-accent: #2563eb;
       --tl-ok: #2563eb;
       --tl-warn: #d97706;
@@ -427,6 +1123,8 @@
       --tl-border: rgba(148, 163, 184, 0.2);
       --tl-soft: rgba(255, 255, 255, 0.06);
       --tl-track: rgba(148, 163, 184, 0.26);
+      --tl-qring-track: rgba(148, 163, 184, 0.24);
+      --tl-qring-fill: rgba(56, 189, 248, 0.80);
       --tl-accent: #3186ff;
       --tl-ok: #3186ff;
       --tl-warn: #f59e0b;
@@ -468,6 +1166,29 @@
       font-weight: 550;
       color: inherit;
     }
+    .tl-qitem {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .qring {
+      width: 11px;
+      height: 11px;
+      flex-shrink: 0;
+      display: block;
+    }
+    .qring-track {
+      fill: none;
+      stroke: var(--tl-qring-track);
+      stroke-width: 2.1;
+    }
+    .qring-fill {
+      fill: none;
+      stroke: var(--tl-qring-fill);
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.25s ease;
+    }
     .tl-dot {
       margin: 0 5px;
       color: var(--tl-dot);
@@ -475,7 +1196,7 @@
       pointer-events: none;
     }
     .tl-dot-sm {
-      margin: 0 2px;
+      margin: 0 2.5px;
       color: var(--tl-dot);
     }
     .tl-muted {
@@ -594,6 +1315,13 @@
       cursor: pointer;
     }
     .tl-btn:hover { border-color: var(--tl-accent); }
+    .tl-btn-icon {
+      padding: 0 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
     .tl-btn-compact {
       border-color: color-mix(in srgb, var(--tl-warn) 55%, transparent);
       color: var(--tl-warn);
@@ -603,6 +1331,11 @@
       border-color: color-mix(in srgb, var(--tl-crit) 60%, transparent);
       color: var(--tl-crit);
       background: color-mix(in srgb, var(--tl-crit) 14%, transparent);
+    }
+    .tl-btn-compact.is-draft-notice {
+      border-color: color-mix(in srgb, var(--tl-accent) 60%, transparent);
+      color: var(--tl-accent);
+      background: color-mix(in srgb, var(--tl-accent) 12%, transparent);
     }
   `;
 
@@ -672,16 +1405,27 @@
     let toolbarWidth = 720;
     let resizeObs = null;
     let mutationObs = null;
+    let ancestorObs = null;
     let pollTimer = null;
+    let remountRetryTimer = null;
     let countdownTimer = null;
+    let barCountdownTimer = null;
     let hoverOpenTimer = null;
     let hoverCloseTimer = null;
     let mutationDebounceTimer = null;
     let countdownTargets = [];
+    let barResetTargets = [];
     let pinned = false;
     let hoverOpen = false;
     let failCount = 0;
     let lastState = null;
+    let lastStateReceivedAtMs = Date.now();
+    let lastGoodQuota = null;
+    let lastGoodQuotaModel = null;
+    let lastGoodQuotaAtMs = 0;
+    let lastZeroRefreshAtMs = 0;
+    let compactNotice = null;
+    let compactNoticeTimer = null;
     let lastEmptyOverviewState = null;
     let lastPrefs = null;
     let lastCascadeId = null;
@@ -719,6 +1463,11 @@
       }
     };
 
+    const openPanelSettingsFromHost = (tab = 'inline') => {
+      void bridge.call({ action: 'openPanelSettings', tab }).catch(() => {});
+      void activateTokenLensPane(doc, win, composerRootEl);
+    };
+
     const overviewCtrl =
       root.__tokenLensOverview?.createOverviewController?.({
         doc,
@@ -726,6 +1475,11 @@
         detectTheme,
         formatCountdown,
         findHostAuxPaneTrigger,
+        auxPaneCtrl: {
+          inspect: () => inspectAuxPaneState(doc, win, composerRootEl),
+          activate: () => activateTokenLensPane(doc, win, composerRootEl),
+          openSettings: (tab = 'inline') => openPanelSettingsFromHost(tab),
+        },
         onQueryChange: () => {
           if (fetching) {
             repullRequested = true;
@@ -751,13 +1505,74 @@
       win.clearTimeout(hoverCloseTimer);
     }
 
+    function formatQuotaHoverTip(buckets, dict, nowMs) {
+      return buckets
+        .map((b) => {
+          const lbl = b.window === '5h' ? dict.win5h : b.window === 'weekly' ? dict.winWeekly : b.displayName;
+          const pct = b.remainingPct !== null ? `${Math.round(b.remainingPct)}%` : '--';
+          const prog = computeQuotaResetProgress(b, nowMs, lastStateReceivedAtMs);
+          if (prog.isIdleFull) return `${lbl} ${pct} (${dict.popQuotaFull})`;
+          if (prog.needsRefresh) return `${lbl} ${pct} (${dict.quotaResetRefreshing})`;
+          const cd = formatCountdown(b.resetTime, prog.liveSec ?? b.resetsInSec);
+          const resetPctText = prog.elapsedRatio !== null ? ` · ${Math.round(prog.elapsedRatio * 100)}%` : '';
+          return cd ? `${lbl} ${pct} · ${cd} ${dict.popResetIn}${resetPctText}` : `${lbl} ${pct}`;
+        })
+        .join(' | ');
+    }
+
+    function updateBarResetCountdowns() {
+      win.clearTimeout(barCountdownTimer);
+      barCountdownTimer = null;
+      if (disposed || barResetTargets.length === 0) return;
+
+      const nowMs = Date.now();
+      let minLiveSec = Infinity;
+      let shouldRefresh = false;
+
+      for (const target of barResetTargets) {
+        if (target.segEl && Array.isArray(target.buckets) && target.dict) {
+          target.segEl.title = formatQuotaHoverTip(target.buckets, target.dict, nowMs);
+        }
+        for (const item of target.bars || []) {
+          const prog = computeQuotaResetProgress(item.bucket, nowMs, lastStateReceivedAtMs);
+          if (prog.isIdleFull || prog.elapsedRatio === null) {
+            item.fillEl.setAttribute('stroke-dashoffset', RING_CIRCUMFERENCE.toFixed(2));
+            continue;
+          }
+          item.fillEl.setAttribute('stroke-dashoffset', String(computeQuotaRingDashoffset(prog.elapsedRatio)));
+          if (prog.liveSec !== null && prog.liveSec < minLiveSec) {
+            minLiveSec = prog.liveSec;
+          }
+          if (prog.needsRefresh) shouldRefresh = true;
+        }
+      }
+
+      if (shouldRefresh && nowMs - lastZeroRefreshAtMs >= 10_000) {
+        lastZeroRefreshAtMs = nowMs;
+        void pullOnce();
+      }
+
+      if (doc.visibilityState !== 'hidden' && Number.isFinite(minLiveSec)) {
+        const nextDelay = minLiveSec <= 120 ? 1000 : 15000;
+        barCountdownTimer = win.setTimeout(updateBarResetCountdowns, nextDelay);
+      }
+    }
+
     function updatePopoverCountdowns() {
+      const nowMs = Date.now();
       for (const item of countdownTargets) {
         const b = item.bucket;
         const dict = item.dict;
         const pctText = b.remainingPct !== null ? `${b.remainingPct.toFixed(1)}%` : '—';
-        const cd = b.isIdleFull ? dict.popQuotaFull : formatCountdown(b.resetTime, b.resetsInSec);
-        item.span.textContent = cd ? `${pctText} · ${cd}${b.isIdleFull ? '' : ` ${dict.popResetIn}`}` : pctText;
+        const prog = computeQuotaResetProgress(b, nowMs, lastStateReceivedAtMs);
+        const cd = prog.isIdleFull
+          ? dict.popQuotaFull
+          : prog.needsRefresh
+            ? dict.quotaResetRefreshing
+            : formatCountdown(b.resetTime, prog.liveSec ?? b.resetsInSec);
+        item.span.textContent = cd
+          ? `${pctText} · ${cd}${prog.isIdleFull || prog.needsRefresh ? '' : ` ${dict.popResetIn}`}`
+          : pctText;
       }
     }
 
@@ -786,15 +1601,91 @@
       syncPopoverVisibility();
     }
 
+    function rebindAncestorObserver(targetToolbar) {
+      ancestorObs?.disconnect();
+      ancestorObs = null;
+      if (!targetToolbar || typeof win.MutationObserver !== 'function') return;
+      ancestorObs = new win.MutationObserver(() => {
+        if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+        if (!isElementChainVisible(toolbarEl, doc, win) || !isElementChainVisible(composerRootEl, doc, win)) {
+          ensureShadowMounted();
+          tryImmediateOverviewSync();
+        }
+      });
+      let cur = targetToolbar;
+      let depth = 0;
+      while (cur && cur !== doc.body && cur !== doc.documentElement && depth < 16) {
+        ancestorObs.observe(cur, {
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'inert'],
+        });
+        cur = cur.parentElement;
+        depth++;
+      }
+    }
+
+    function scheduleRemountRetry() {
+      if (disposed || remountRetryTimer) return;
+      remountRetryTimer = win.setTimeout(() => {
+        remountRetryTimer = null;
+        if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+        const ok = ensureShadowMounted();
+        if (ok) {
+          const nextCascade = extractCascadeIdFromDom(doc, win.location, composerRootEl);
+          const nextModel = extractComposerModel(composerRootEl);
+          if (nextCascade !== lastCascadeId || nextModel !== lastComposerModel) {
+            if (nextCascade) overviewCtrl?.destroy();
+            void pullOnce();
+          }
+        }
+      }, 250);
+    }
+
     function ensureShadowMounted() {
-      if (hostEl && doc.contains(hostEl) && toolbarEl && doc.contains(toolbarEl)) {
+      const activeEl = doc.activeElement || null;
+      const activeInOtherEditor = Boolean(
+        activeEl &&
+          activeEl !== doc.body &&
+          composerRootEl &&
+          !composerRootEl.contains?.(activeEl) &&
+          (activeEl.tagName === 'TEXTAREA' ||
+            activeEl.getAttribute?.('contenteditable') === 'true' ||
+            activeEl.getAttribute?.('contenteditable') === '' ||
+            activeEl.getAttribute?.('role') === 'textbox'),
+      );
+      if (
+        !activeInOtherEditor &&
+        hostEl &&
+        doc.contains(hostEl) &&
+        toolbarEl &&
+        composerRootEl &&
+        hostEl.parentElement === toolbarEl &&
+        isElementChainVisible(toolbarEl, doc, win) &&
+        isElementChainVisible(composerRootEl, doc, win)
+      ) {
+        if (
+          hostEl.style.display === 'none' &&
+          lastState?.ok &&
+          lastPrefs?.inlineStatus?.enabled !== false &&
+          failCount < MAX_BAR_HIDE_FAIL_COUNT
+        ) {
+          renderAll();
+        }
         return true;
       }
-      const mount = findComposerMountPoint(doc);
-      if (!mount) return false;
+      const prevToolbar = toolbarEl;
+      const mount = findComposerMountPoint(doc, win);
+      if (!mount) {
+        scheduleRemountRetry();
+        return false;
+      }
+      win.clearTimeout(remountRetryTimer);
+      remountRetryTimer = null;
 
+      const wasConnected = Boolean(hostEl && doc.contains(hostEl));
       toolbarEl = mount.toolbar;
       composerRootEl = mount.composerRoot;
+      rebindAncestorObserver(toolbarEl);
 
       if (!hostEl) {
         hostEl = doc.createElement('div');
@@ -863,12 +1754,20 @@
         resizeObs?.disconnect();
         resizeObs = new win.ResizeObserver((entries) => {
           const w = entries?.[0]?.contentRect?.width || toolbarEl?.clientWidth || 720;
-          toolbarWidth = w;
+          if (w > 0) toolbarWidth = w;
           renderAll();
         });
         resizeObs.observe(toolbarEl);
       } else {
         toolbarWidth = toolbarEl.clientWidth || 720;
+      }
+
+      const measuredWidth =
+        toolbarEl.clientWidth ||
+        (typeof toolbarEl.getBoundingClientRect === 'function' ? Math.round(toolbarEl.getBoundingClientRect().width) : 0);
+      if ((!wasConnected || prevToolbar !== toolbarEl || hostEl.style.display === 'none') && lastState?.ok) {
+        if (measuredWidth > 0) toolbarWidth = measuredWidth;
+        renderAll();
       }
 
       return true;
@@ -879,6 +1778,19 @@
       if (className) node.className = className;
       if (text !== undefined && text !== null) node.textContent = String(text);
       return node;
+    }
+
+    function resolveEffectiveQuota(stateObj) {
+      const q = stateObj?.quota;
+      if (q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) return q;
+      if (
+        lastGoodQuota &&
+        Date.now() - lastGoodQuotaAtMs <= QUOTA_STALE_GRACE_MS &&
+        (!stateObj?.composerModel || !lastGoodQuotaModel || stateObj.composerModel === lastGoodQuotaModel)
+      ) {
+        return lastGoodQuota;
+      }
+      return q || null;
     }
 
     function renderAll() {
@@ -893,7 +1805,9 @@
         win.clearTimeout(pollTimer);
         return;
       }
-      if (!prefs?.inlineStatus?.enabled || failCount >= 2 || !lastState?.ok) {
+      const shouldHideOnFailure =
+        !lastState?.ok || (failCount >= MAX_BAR_HIDE_FAIL_COUNT);
+      if (shouldHideOnFailure) {
         hostEl.style.display = 'none';
         closePopover();
         overviewCtrl?.destroy();
@@ -909,8 +1823,11 @@
       const flags = computeCollapseFlags(toolbarWidth, prefs.inlineStatus);
       const m = lastState.hasConversation ? lastState.metrics : null;
       const u = lastState.usage || null;
-      const q = lastState.quota;
+      const q = resolveEffectiveQuota(lastState);
       const segments = [];
+      barResetTargets = [];
+      win.clearTimeout(barCountdownTimer);
+      barCountdownTimer = null;
 
       if (m && flags.rate && m.latestRate !== null) {
         const prefix = m.isEstimatedRate ? '~' : '';
@@ -945,28 +1862,48 @@
       }
       if (m && flags.context && m.usedPercent !== null) {
         const seg = el('span', 'tl-seg');
+        const pctRounded = Math.round(m.usedPercent);
+        seg.title =
+          m.usedText && m.maxText
+            ? `${dict.popCtx}: ${pctRounded}% (${m.usedText} / ${m.maxText})`
+            : `${dict.popCtx}: ${pctRounded}%`;
+        if (!flags.compactQuota) {
+          seg.appendChild(el('span', 'tl-dim', dict.ctxPrefix));
+        }
         seg.appendChild(createSvgRing(m.usedPercent, m.alertLevel));
-        const pctCls = m.alertLevel !== 'normal' ? `tl-num is-${m.alertLevel}` : 'tl-num';
-        seg.appendChild(el('span', pctCls, `${Math.round(m.usedPercent)}%`));
         segments.push(seg);
       }
       if (flags.quota && q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
         const seg = el('span', 'tl-seg');
         const fmtPctStr = (b) => (b.remainingPct !== null ? `${Math.round(b.remainingPct)}%` : '--');
         const lblOf = (b) => (b.window === '5h' ? dict.win5h : b.window === 'weekly' ? dict.winWeekly : b.displayName);
+        const nowMs = Date.now();
+        const barList = [];
+        const buildQuotaItemNode = (b) => {
+          const numCls = b.alertLevel !== 'normal' ? `tl-num is-${b.alertLevel}` : 'tl-num';
+          const numSpan = el('span', numCls, fmtPctStr(b));
+          const prog = computeQuotaResetProgress(b, nowMs, lastStateReceivedAtMs);
+          if (!flags.quotaResetBar || prog.isIdleFull || prog.elapsedRatio === null) {
+            return numSpan;
+          }
+          const wrap = el('span', 'tl-qitem');
+          const ring = createQuotaResetRing(prog.elapsedRatio);
+          wrap.append(ring.svg, numSpan);
+          barList.push({ bucket: b, fillEl: ring.fill });
+          return wrap;
+        };
 
         if (q.buckets.length >= 2 && !flags.compactQuota) {
           const b0 = q.buckets[0];
           const b1 = q.buckets[1];
-          const cls0 = b0.alertLevel !== 'normal' ? `tl-num is-${b0.alertLevel}` : 'tl-num';
-          const cls1 = b1.alertLevel !== 'normal' ? `tl-num is-${b1.alertLevel}` : 'tl-num';
-          seg.title = `${lblOf(b0)} ${fmtPctStr(b0)} · ${lblOf(b1)} ${fmtPctStr(b1)}`;
+          seg.title = formatQuotaHoverTip([b0, b1], dict, nowMs);
           seg.append(
             el('span', 'tl-dim', dict.quotaPrefix),
-            el('span', cls0, fmtPctStr(b0)),
+            buildQuotaItemNode(b0),
             el('span', 'tl-dot-sm', '/'),
-            el('span', cls1, fmtPctStr(b1)),
+            buildQuotaItemNode(b1),
           );
+          barResetTargets.push({ segEl: seg, buckets: [b0, b1], dict, bars: barList });
         } else {
           // 极窄或单桶场景优先展示余量最低的桶
           const picked = q.buckets.reduce((best, cur) => {
@@ -974,8 +1911,9 @@
             const cr = cur.remainingPct ?? 100;
             return cr < br ? cur : best;
           }, q.buckets[0]);
-          const cls = picked.alertLevel !== 'normal' ? `tl-num is-${picked.alertLevel}` : 'tl-num';
-          seg.append(el('span', 'tl-dim', lblOf(picked)), el('span', cls, fmtPctStr(picked)));
+          seg.title = formatQuotaHoverTip([picked], dict, nowMs);
+          seg.append(el('span', 'tl-dim', lblOf(picked)), buildQuotaItemNode(picked));
+          barResetTargets.push({ segEl: seg, buckets: [picked], dict, bars: barList });
         }
         segments.push(seg);
       }
@@ -989,6 +1927,9 @@
           if (idx > 0) pillEl.appendChild(el('span', 'tl-dot', '·'));
           pillEl.appendChild(seg);
         });
+        if (barResetTargets.length > 0) {
+          updateBarResetCountdowns();
+        }
       }
 
       const ovWanted = prefs?.inlineStatus?.enabled !== false && prefs?.inlineStatus?.showEmptyOverview !== false;
@@ -998,21 +1939,23 @@
         lastEmptyOverviewState = lastState;
       }
 
-      if (!ovWanted || lastState?.hasConversation || failCount >= 2) {
+      if (!ovWanted || lastState?.hasConversation || failCount >= MAX_STALE_FAIL_COUNT) {
         armPrehide(false);
       }
+
+      const effectiveFailCount = failCount >= MAX_STALE_FAIL_COUNT ? failCount : 0;
 
       overviewCtrl?.sync({
         state: lastState,
         prefs,
-        failCount,
+        failCount: effectiveFailCount,
         composerRoot: composerRootEl,
       });
 
       receiptCtrl?.sync({
         state: lastState,
         prefs,
-        failCount,
+        failCount: effectiveFailCount,
         composerRoot: composerRootEl,
       });
 
@@ -1028,7 +1971,7 @@
       const dict = I18N[lang] || I18N['zh-CN'];
       const m = lastState.hasConversation ? lastState.metrics : null;
       const u = lastState.usage || null;
-      const q = lastState.quota;
+      const q = resolveEffectiveQuota(lastState);
 
       popEl.replaceChildren();
       countdownTargets = [];
@@ -1114,36 +2057,71 @@
 
       const warnAt = Number.isFinite(Number(prefs.warnAt)) ? Number(prefs.warnAt) : 70;
       const showCompact = Boolean(m && m.usedPercent !== null && m.usedPercent >= warnAt);
-      const hostTrigger = findHostAuxPaneTrigger(doc);
+      const auxState = inspectAuxPaneState(doc, win, composerRootEl);
+      const showOpenBtn = auxState.status === 'closed' || auxState.status === 'open-inactive';
+      const showSettingsBtn = auxState.status !== 'unavailable';
 
-      if (showCompact || hostTrigger) {
+      if (showCompact || showOpenBtn || showSettingsBtn) {
         const actions = el('div', 'tl-actions');
         if (showCompact) {
-          const compactBtn = el(
-            'button',
-            `tl-btn tl-btn-compact ${m.alertLevel === 'critical' ? 'is-critical' : ''}`,
-            dict.btnCompact,
-          );
+          const activeNotice = compactNotice && compactNotice.expiresAt > Date.now() ? compactNotice : null;
+          if (!activeNotice) compactNotice = null;
+          const btnCls = activeNotice
+            ? 'tl-btn tl-btn-compact is-draft-notice'
+            : `tl-btn tl-btn-compact ${m.alertLevel === 'critical' ? 'is-critical' : ''}`;
+          const compactBtn = el('button', btnCls, activeNotice ? activeNotice.text : dict.btnCompact);
           compactBtn.type = 'button';
           compactBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            const inputEl = composerRootEl?.querySelector?.('textarea, [contenteditable="true"], [role="textbox"]');
-            if (inputEl) {
-              fillComposerText(inputEl, '/compact');
+            const res = insertCompactIntoComposer(composerRootEl || doc, doc, win);
+            if (res.ok) {
+              compactNotice = null;
+              win.clearTimeout(compactNoticeTimer);
+              closePopover();
+              return;
+            }
+            if (res.reason === 'has_draft') {
+              pinned = true;
+              void copyPlainTextInHost('/compact', doc, win).then((copied) => {
+                compactNotice = {
+                  text: copied ? dict.btnCompactDraftCopied : dict.btnCompactDraftOnly,
+                  expiresAt: Date.now() + 2400,
+                };
+                win.clearTimeout(compactNoticeTimer);
+                compactNoticeTimer = win.setTimeout(() => {
+                  compactNotice = null;
+                  if (pinned || hoverOpen) renderPopover();
+                }, 2450);
+                if (pinned || hoverOpen) renderPopover();
+              });
+              return;
             }
             closePopover();
           });
           actions.appendChild(compactBtn);
         }
-        if (hostTrigger) {
-          const openBtn = el('button', 'tl-btn', dict.btnOpenPanel);
+        if (showOpenBtn) {
+          const openLabel = auxState.status === 'open-inactive' ? dict.btnSwitchPanel : dict.btnOpenPanel;
+          const openBtn = el('button', 'tl-btn', openLabel);
           openBtn.type = 'button';
           openBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            hostTrigger.click();
+            void activateTokenLensPane(doc, win, composerRootEl);
             closePopover();
           });
           actions.appendChild(openBtn);
+        }
+        if (showSettingsBtn) {
+          const gearBtn = el('button', 'tl-btn tl-btn-icon', '⚙');
+          gearBtn.type = 'button';
+          gearBtn.title = dict.btnOpenSettingsTitle;
+          gearBtn.setAttribute('aria-label', dict.btnOpenSettingsTitle);
+          gearBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openPanelSettingsFromHost('inline');
+            closePopover();
+          });
+          actions.appendChild(gearBtn);
         }
         popEl.appendChild(actions);
       }
@@ -1191,8 +2169,18 @@
           statsTargetKey: ovQuery.targetKey || '',
         });
 
+        if (!data || data.ok !== true) {
+          throw new Error(data?.error || 'inline_state_invalid');
+        }
+
         failCount = 0;
         lastState = data;
+        lastStateReceivedAtMs = Date.now();
+        if (data?.quota?.available && Array.isArray(data.quota.buckets) && data.quota.buckets.length > 0) {
+          lastGoodQuota = data.quota;
+          lastGoodQuotaModel = composerModel || data.composerModel || null;
+          lastGoodQuotaAtMs = lastStateReceivedAtMs;
+        }
         if (data?.preferences) lastPrefs = data.preferences;
         renderAll();
 
@@ -1202,7 +2190,7 @@
       } catch {
         failCount++;
         renderAll();
-        schedulePoll(failCount >= 2 ? 12000 : 4000);
+        schedulePoll(failCount >= MAX_STALE_FAIL_COUNT ? 12000 : 3500);
       } finally {
         fetching = false;
         if (repullRequested && !disposed) {
@@ -1223,10 +2211,24 @@
       }
     };
     const onVisibilityChange = () => {
-      if (doc.visibilityState === 'visible') void pullOnce();
+      if (doc.visibilityState === 'visible') {
+        ensureShadowMounted();
+        void pullOnce();
+      }
+    };
+    const onFocusIn = () => {
+      if (disposed || lastPrefs?.inlineStatus?.enabled === false) return;
+      const mounted = ensureShadowMounted();
+      if (!mounted) return;
+      const nextCascade = extractCascadeIdFromDom(doc, win.location, composerRootEl);
+      const nextModel = extractComposerModel(composerRootEl);
+      if (nextCascade !== lastCascadeId || nextModel !== lastComposerModel) {
+        if (nextCascade) overviewCtrl?.destroy();
+        void pullOnce();
+      }
     };
     function tryImmediateOverviewSync() {
-      if (disposed || failCount >= 2) return;
+      if (disposed || failCount >= MAX_STALE_FAIL_COUNT) return;
       const effPrefs = lastPrefs || lastState?.preferences;
       const ovWanted = effPrefs
         ? effPrefs.inlineStatus?.enabled !== false && effPrefs.inlineStatus?.showEmptyOverview !== false
@@ -1266,24 +2268,32 @@
       armPrehide(false);
       clearHoverTimers();
       win.clearTimeout(pollTimer);
+      win.clearTimeout(remountRetryTimer);
+      win.clearTimeout(barCountdownTimer);
+      win.clearTimeout(compactNoticeTimer);
       win.clearTimeout(mutationDebounceTimer);
       win.clearInterval(countdownTimer);
       resizeObs?.disconnect();
       mutationObs?.disconnect();
-      doc.removeEventListener('click', onDocClick);
-      doc.removeEventListener('keydown', onDocKeydown);
-      doc.removeEventListener('visibilitychange', onVisibilityChange);
-      win.removeEventListener('beforeunload', destroy);
+      ancestorObs?.disconnect();
+      doc.removeEventListener?.('click', onDocClick);
+      doc.removeEventListener?.('keydown', onDocKeydown);
+      doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      doc.removeEventListener?.('focusin', onFocusIn, true);
+      win.removeEventListener?.('beforeunload', destroy);
       bridge.dispose();
       overviewCtrl?.destroy();
       receiptCtrl?.destroy();
       hostEl?.remove();
+      delete win.__tokenLensProbeTarget;
+      delete win.__tokenLensInsertCompact;
       win.__tokenLensInlineInstalled = false;
     };
 
     doc.addEventListener('click', onDocClick);
     doc.addEventListener('keydown', onDocKeydown);
     doc.addEventListener('visibilitychange', onVisibilityChange);
+    doc.addEventListener('focusin', onFocusIn, true);
     win.addEventListener?.('beforeunload', destroy);
 
     if (typeof win.MutationObserver === 'function' && doc.body) {
@@ -1299,6 +2309,20 @@
         if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnMutationTarget(r.target))) {
           return;
         }
+        // React 在输入、贴图或切换语音/发送按钮时可能卸载、隐藏或重建底栏节点，必须无防抖立即重挂
+        if (
+          !hostEl ||
+          !doc.contains(hostEl) ||
+          !toolbarEl ||
+          !doc.contains(toolbarEl) ||
+          !composerRootEl ||
+          !doc.contains(composerRootEl) ||
+          hostEl.parentElement !== toolbarEl ||
+          !isElementChainVisible(toolbarEl, doc, win) ||
+          !isElementChainVisible(composerRootEl, doc, win)
+        ) {
+          ensureShadowMounted();
+        }
         tryImmediateOverviewSync();
         win.clearTimeout(mutationDebounceTimer);
         mutationDebounceTimer = win.setTimeout(() => {
@@ -1306,6 +2330,7 @@
           if (!mounted) return;
           const nextCascade = extractCascadeIdFromDom(doc, win.location, composerRootEl);
           const nextModel = extractComposerModel(composerRootEl);
+          const effFail = failCount >= MAX_STALE_FAIL_COUNT ? failCount : 0;
           if (nextCascade !== lastCascadeId || nextModel !== lastComposerModel) {
             if (nextCascade) overviewCtrl?.destroy();
             void pullOnce();
@@ -1313,14 +2338,14 @@
             overviewCtrl?.sync({
               state: lastState,
               prefs: lastPrefs || lastState.preferences,
-              failCount,
+              failCount: effFail,
               composerRoot: composerRootEl,
             });
           } else if (lastState?.hasConversation) {
             receiptCtrl?.sync({
               state: lastState,
               prefs: lastPrefs || lastState.preferences,
-              failCount,
+              failCount: effFail,
               composerRoot: composerRootEl,
             });
           }
@@ -1329,6 +2354,18 @@
       mutationObs.observe(doc.body, { childList: true, subtree: true });
     }
 
+    win.__tokenLensProbeTarget = () => {
+      const targetRoot = composerRootEl || findComposerMountPoint(doc)?.composerRoot || doc;
+      return {
+        hasComposer: Boolean(findEditableComposerInput(targetRoot, doc)),
+        cascadeId: extractCascadeIdFromDom(doc, win.location, composerRootEl) || lastCascadeId || null,
+        focused: Boolean(doc.hasFocus?.()),
+      };
+    };
+    win.__tokenLensInsertCompact = () => {
+      const targetRoot = composerRootEl || findComposerMountPoint(doc)?.composerRoot || doc;
+      return insertCompactIntoComposer(targetRoot, doc, win);
+    };
     win.__tokenLensInlineDestroy = destroy;
     tryImmediateOverviewSync();
     void pullOnce();
@@ -1339,7 +2376,16 @@
     extractCascadeIdFromLocation,
     isExcludedSelectorChain,
     computeCollapseFlags,
+    computeQuotaResetProgress,
+    computeQuotaRingDashoffset,
+    isElementChainVisible,
+    readComposerPlainText,
+    findEditableComposerInput,
     fillComposerText,
+    insertCompactIntoComposer,
+    inspectAuxPaneState,
+    activateTokenLensPane,
+    findHostAuxPaneTrigger,
     formatCountdown,
     detectTheme,
     findComposerMountPoint,

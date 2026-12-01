@@ -34,6 +34,7 @@ export const DEFAULT_INLINE_STATUS_PREFERENCES = Object.freeze({
   showUsage: true,
   showContext: true,
   showQuota: true,
+  showQuotaResetBar: true,
   cdpPort: null,
 });
 
@@ -150,7 +151,7 @@ export function parseValidPort(raw) {
  *
  * @param {unknown} raw 原始内嵌栏配置
  * @param {object} [base=DEFAULT_INLINE_STATUS_PREFERENCES] 基础配置
- * @return {{ enabled: boolean, showEmptyOverview: boolean, showTurnReceipt: boolean, showRate: boolean, showUsage: boolean, showContext: boolean, showQuota: boolean, cdpPort: number|null }}
+ * @return {{ enabled: boolean, showEmptyOverview: boolean, showTurnReceipt: boolean, showRate: boolean, showUsage: boolean, showContext: boolean, showQuota: boolean, showQuotaResetBar: boolean, cdpPort: number|null }}
  */
 export function normalizeInlineStatusPreferences(raw, base = DEFAULT_INLINE_STATUS_PREFERENCES) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -170,6 +171,7 @@ export function normalizeInlineStatusPreferences(raw, base = DEFAULT_INLINE_STAT
     showUsage: boolOr('showUsage', true),
     showContext: boolOr('showContext', true),
     showQuota: boolOr('showQuota', true),
+    showQuotaResetBar: boolOr('showQuotaResetBar', true),
     cdpPort,
   };
 }

@@ -21,6 +21,7 @@ const { fmtCompact, fmtCompactTitle } = require('./units.cjs');
 const DEFAULT_RECONCILE_MS = 5000;
 const BINDING_NAME = '__tokenLensCall';
 const VALID_STATS_PERIODS = new Set(['day', 'week', 'month', 'year', 'all']);
+const VALID_SETTINGS_TABS = new Set(['context', 'watchdog', 'inline']);
 const TARGET_KEY_RE = /^[0-9A-Za-z-]{1,32}$/;
 
 function sanitizeInlinePreferences(preferences = {}) {
@@ -41,6 +42,7 @@ function sanitizeInlinePreferences(preferences = {}) {
       showUsage: inline.showUsage !== false,
       showContext: inline.showContext !== false,
       showQuota: inline.showQuota !== false,
+      showQuotaResetBar: inline.showQuotaResetBar !== false,
       cdpPort: Number.isInteger(inline.cdpPort) ? inline.cdpPort : null,
     },
   };
@@ -807,6 +809,69 @@ export class CdpBridge {
     }
   }
 
+  /**
+   * 仅向匹配的 Antigravity 主窗口聊天输入框安全填入固定指令 `/compact`（不触发表单提交、不覆盖已有草稿）。
+   *
+   * @param {{ conversationId?: string|null }} [params] 目标会话线索
+   * @return {Promise<{ ok: boolean, mode?: string, reason?: string }>}
+   */
+  async insertCompact({ conversationId = null } = {}) {
+    const activeSessions = [...this.#sessions.entries()].filter(([, client]) => client && !client.isClosed);
+    if (activeSessions.length === 0) {
+      return { ok: false, reason: 'cdp_unavailable' };
+    }
+
+    const probeExpr = 'typeof window.__tokenLensProbeTarget === "function" ? window.__tokenLensProbeTarget() : null';
+    const probes = await Promise.all(
+      activeSessions.map(async ([id, client]) => {
+        try {
+          const res = await client.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 1500);
+          const val = res?.result?.value;
+          return { id, client, info: val && typeof val === 'object' ? val : null };
+        } catch {
+          return { id, client, info: null };
+        }
+      }),
+    );
+
+    const eligible = probes.filter((p) => p.info?.hasComposer);
+    if (eligible.length === 0) {
+      return { ok: false, reason: 'composer_not_found' };
+    }
+
+    let selected = null;
+    if (conversationId) {
+      const matched = eligible.filter((p) => p.info.cascadeId === conversationId);
+      if (matched.length === 1) selected = matched[0];
+    }
+    if (!selected && eligible.length === 1) {
+      selected = eligible[0];
+    }
+    if (!selected) {
+      const focused = eligible.filter((p) => p.info.focused);
+      if (focused.length === 1) selected = focused[0];
+    }
+    if (!selected) {
+      return { ok: false, reason: 'ambiguous_target' };
+    }
+
+    try {
+      const insertExpr =
+        'typeof window.__tokenLensInsertCompact === "function" ? window.__tokenLensInsertCompact() : { ok: false, reason: "helper_unavailable" }';
+      const res = await selected.client.send(
+        'Runtime.evaluate',
+        { expression: insertExpr, returnByValue: true },
+        2000,
+      );
+      const val = res?.result?.value;
+      if (val && typeof val === 'object') return val;
+      return { ok: false, reason: 'invalid_response' };
+    } catch (err) {
+      this.#recordError('CDP insertCompact failed', err);
+      return { ok: false, reason: 'cdp_eval_failed' };
+    }
+  }
+
   async #handleBindingCall(client, rawPayload) {
     let parsed;
     try {
@@ -820,11 +885,18 @@ export class CdpBridge {
 
     let responsePayload;
     try {
-      // 仅允许只读状态拉取，严禁在页面绑定中暴露写配置或告警测试能力
-      if (parsed?.action !== 'getInlineState') {
-        responsePayload = { ok: false, error: 'forbidden_action' };
-      } else {
+      // 严禁在页面绑定中暴露写配置或告警通道接口，仅允许只读查询与一次性设置页签跳转意图
+      if (parsed?.action === 'getInlineState') {
         responsePayload = await this.#resolveInlineState(parsed);
+      } else if (parsed?.action === 'openPanelSettings') {
+        const tab = VALID_SETTINGS_TABS.has(parsed?.tab) ? parsed.tab : 'inline';
+        const intent =
+          typeof this.#panelService.requestUiIntent === 'function'
+            ? this.#panelService.requestUiIntent({ type: 'openSettings', tab })
+            : null;
+        responsePayload = { ok: true, intent };
+      } else {
+        responsePayload = { ok: false, error: 'forbidden_action' };
       }
     } catch (err) {
       responsePayload = {

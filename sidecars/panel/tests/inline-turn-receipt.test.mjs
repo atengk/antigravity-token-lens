@@ -458,3 +458,146 @@ test('createTurnReceiptController 完整挂载回执、支持 300ms 悬停防误
   assert.equal(reply.footerRow.querySelector('[data-tl-turn-receipt="1"]'), null);
   ctrl.destroy();
 });
+
+test('findAssistantFooterAnchors 排除无 data-testid 的用户消息页脚 ([just now][Copy][Undo] 及右对齐行) 且绝不误攀升', () => {
+  const mod = loadReceiptModule();
+  const body = createFakeElement('body');
+  const chatPane = createFakeElement('main', { className: 'chat-pane' });
+  chatPane.getBoundingClientRect = () => ({ left: 100, right: 900, top: 0, bottom: 800, width: 800, height: 800 });
+
+  // 1. 同一外层回合容器内同时包含无 data-testid 的用户页脚（时间戳在前 + Copy + Undo）与 AI 页脚
+  const turn1 = createFakeElement('div', { className: 'turn-block' });
+  const userFooterLabeled = createFakeElement('div', { className: 'user-actions' });
+  userFooterLabeled.append(
+    createFakeElement('span', { text: 'just now' }),
+    createFakeElement('button', { attrs: { 'aria-label': 'Copy' } }),
+    createFakeElement('button', { attrs: { 'aria-label': 'Undo' } }),
+  );
+  userFooterLabeled.querySelectorAll('button').forEach((b) => b.appendChild(createFakeElement('svg')));
+  const reply1 = buildAssistantFooter({ timeText: 'just now' });
+  turn1.append(userFooterLabeled, reply1.turnWrap);
+
+  // 2. 即使按钮全无 aria-label，只要时间戳在前且仅 2 枚图标，仍被判定为用户页脚并中止上溯
+  const turn2 = createFakeElement('div', { className: 'turn-block' });
+  const userFooterUnlabeled = createFakeElement('div', { className: 'user-actions' });
+  const timeUnlabeled = createFakeElement('span', { text: '刚刚' });
+  const icon1 = createFakeElement('button');
+  icon1.appendChild(createFakeElement('svg'));
+  const icon2 = createFakeElement('button');
+  icon2.appendChild(createFakeElement('svg'));
+  userFooterUnlabeled.append(timeUnlabeled, icon1, icon2);
+  const reply2 = buildAssistantFooter({ timeText: '刚刚' });
+  turn2.append(userFooterUnlabeled, reply2.turnWrap);
+
+  // 3. 右对齐无赞踩行也应排除
+  const rightAlignedRow = createFakeElement('div', { className: 'user-actions-right' });
+  rightAlignedRow.getBoundingClientRect = () => ({ left: 740, right: 860, top: 300, bottom: 324, width: 120, height: 24 });
+  const btnRight1 = createFakeElement('button', { attrs: { 'aria-label': 'Copy' } });
+  btnRight1.appendChild(createFakeElement('svg'));
+  const btnRight2 = createFakeElement('button');
+  btnRight2.appendChild(createFakeElement('svg'));
+  rightAlignedRow.append(btnRight1, btnRight2, createFakeElement('span', { text: 'just now' }));
+
+  const composerRoot = createFakeElement('div', { className: 'composer-root' });
+  composerRoot.appendChild(createFakeElement('textarea'));
+  chatPane.append(turn1, turn2, rightAlignedRow, composerRoot);
+  body.appendChild(chatPane);
+
+  const { doc } = createFakeDocAndWin(body);
+  const anchors = mod.findAssistantFooterAnchors(doc, composerRoot);
+  assert.equal(anchors.length, 2);
+  assert.equal(anchors[0].footerRow, reply1.footerRow);
+  assert.equal(anchors[1].footerRow, reply2.footerRow);
+});
+
+test('alignAnchorsToResponseTurns 在最新轮长时执行、阶段性 endedAtMs 滞后及预检占位期间保留全部历史回执', () => {
+  const mod = loadReceiptModule();
+  const now = Date.parse('2026-12-01T12:00:00Z');
+
+  // 1. 尾轮已运行 4 分钟（>180s），阶段性 endedAtMs 距今 170s，界面仍展示 4m ago/just now 页脚 -> 前两轮保持挂载
+  const turnsLongRun = [
+    { roundIndex: 1, settled: true, endedAtMs: now - 900_000 },
+    { roundIndex: 2, settled: true, endedAtMs: now - 600_000 },
+    { roundIndex: 3, settled: false, startedAtMs: now - 240_000, endedAtMs: now - 170_000 },
+  ];
+  const anchorsJustNow = [{ relativeAgeSec: 900 }, { relativeAgeSec: 600 }, { relativeAgeSec: 5 }];
+  const pairsLongJustNow = mod.alignAnchorsToResponseTurns(anchorsJustNow, turnsLongRun, now, { isRunning: true });
+  assert.deepEqual([...pairsLongJustNow].map((p) => p.turn.roundIndex), [1, 2]);
+
+  const anchors4m = [{ relativeAgeSec: 900 }, { relativeAgeSec: 600 }, { relativeAgeSec: 240 }];
+  const pairsLong4m = mod.alignAnchorsToResponseTurns(anchors4m, turnsLongRun, now, { isRunning: true });
+  assert.deepEqual([...pairsLong4m].map((p) => p.turn.roundIndex), [1, 2]);
+
+  // 2. 第 3 轮处于预检空档（responseTurns 仅返回前 2 轮已结算数据），界面尾部出现运行态占位页脚 -> 仅忽略尾锚点并保留 [1, 2]
+  const turnsPreflight = turnsLongRun.slice(0, 2);
+  const pairsPreflight = mod.alignAnchorsToResponseTurns(anchorsJustNow, turnsPreflight, now, { isRunning: true });
+  assert.deepEqual([...pairsPreflight].map((p) => p.turn.roundIndex), [1, 2]);
+
+  // 3. 当处于空闲态（isRunning: false 且全部已结算）时，多出未知页脚仍严格返回 []
+  assert.deepEqual([...mod.alignAnchorsToResponseTurns(anchorsJustNow, turnsPreflight, now, { isRunning: false })], []);
+});
+
+test('createTurnReceiptController 在最新轮运行且出现无标签用户页脚时不清空历史回执', () => {
+  const mod = loadReceiptModule();
+  const body = createFakeElement('body');
+  const chatPane = createFakeElement('main', { className: 'chat-pane' });
+  const reply1 = buildAssistantFooter({ timeText: 'just now' });
+  const reply2 = buildAssistantFooter({ timeText: 'just now' });
+  const userFooter = createFakeElement('div', { className: 'user-actions' });
+  const b1 = createFakeElement('button');
+  b1.appendChild(createFakeElement('svg'));
+  const b2 = createFakeElement('button');
+  b2.appendChild(createFakeElement('svg'));
+  userFooter.append(createFakeElement('span', { text: 'just now' }), b1, b2);
+
+  const composerRoot = createFakeElement('div', { className: 'composer-root' });
+  composerRoot.appendChild(createFakeElement('textarea'));
+  chatPane.append(reply1.turnWrap, userFooter, reply2.turnWrap, composerRoot);
+  body.appendChild(chatPane);
+
+  const { doc, win } = createFakeDocAndWin(body);
+  const ctrl = mod.createTurnReceiptController({
+    doc,
+    win,
+    detectTheme: () => 'light',
+  });
+
+  const now = Date.now();
+  const mkTurn = (roundIndex, offsetMs, settled = true) => ({
+    roundIndex,
+    status: settled ? 'completed' : 'running',
+    settled,
+    source: 'rpc',
+    model: 'Gemini 4 Hydrogen (XHigh)',
+    models: ['Gemini 4 Hydrogen (XHigh)'],
+    startedAtMs: now - offsetMs - 4000,
+    endedAtMs: now - offsetMs,
+    elapsedText: '4.0s',
+    rateText: '120.0 tok/s',
+    uncachedText: '2.1K',
+    outputText: '34',
+    cacheHitRate: 0.9,
+    cacheHitText: '90%',
+    contextPctText: '4%',
+    alertLevel: 'normal',
+    retryCount: 0,
+    subagents: null,
+  });
+
+  ctrl.sync({
+    state: {
+      ok: true,
+      hasConversation: true,
+      hostTheme: { mode: 'light' },
+      metrics: { isRunning: true },
+      responseTurns: [mkTurn(1, 20_000, true), mkTurn(2, 10_000, true)],
+    },
+    prefs: { lang: 'zh-CN', inlineStatus: { enabled: true, showTurnReceipt: true } },
+    failCount: 0,
+    composerRoot,
+  });
+
+  assert.ok(reply1.footerRow.querySelector('[data-tl-turn-receipt="1"]'));
+  assert.ok(reply2.footerRow.querySelector('[data-tl-turn-receipt="1"]'));
+  ctrl.destroy();
+});

@@ -12,7 +12,17 @@
     'zh-CN': {
       backParent: '← 返回主会话',
       copySummary: '复制会话诊断摘要',
-      settingsTitle: '上限与预警设置',
+      settingsBtnTitle: '打开 Token Lens 设置（上下文阈值 / 可用性巡检 / 内嵌状态栏）',
+      settingsTitle: 'Token Lens 设置',
+      compactBtnCopy: '复制 /compact',
+      compactBtnInsert: '填入 /compact',
+      compactBtnCopyTitle: '复制 /compact 到剪贴板（未连接调试端口）',
+      compactBtnInsertTitle: '将 /compact 安全填入主聊天输入框并聚焦（不覆写已有草稿）',
+      compactMsgInserted: '✓ 已填入',
+      compactMsgCopied: '✓ 已复制',
+      compactMsgDraftCopied: '已有草稿·已复制',
+      compactMsgDraftOnly: '已有草稿，请先清空',
+      compactMsgCopyFail: '复制失败',
       limitLabel: '当前模型上下文上限 (Tokens)',
       limitPlaceholder: '留空使用宿主/参考上限',
       resetLimit: '恢复默认',
@@ -230,6 +240,7 @@
       inlineUsageLabel: '常驻展示累计用量（当前会话 / 今日总计）',
       inlineContextLabel: '常驻展示上下文占用环形进度',
       inlineQuotaLabel: '常驻展示当前模型配额 (5h / 周)',
+      inlineQuotaResetBarLabel: '常驻展示配额刷新倒计时微钟 (5h / 周)',
       inlinePortLabel: 'CDP 调试端口覆盖（可选）',
       inlinePortPlaceholder: '自动 (DevToolsActivePort / 9222)',
       inlineGuideTitle: 'Git Bash 启动引导',
@@ -245,7 +256,17 @@
     en: {
       backParent: '← Back to Parent',
       copySummary: 'Copy Markdown summary',
-      settingsTitle: 'Context Limit & Alerts',
+      settingsBtnTitle: 'Open Token Lens Settings (Limits / Watchdog / Inline Bar)',
+      settingsTitle: 'Token Lens Settings',
+      compactBtnCopy: 'Copy /compact',
+      compactBtnInsert: 'Insert /compact',
+      compactBtnCopyTitle: 'Copy /compact to clipboard (debug port disconnected)',
+      compactBtnInsertTitle: 'Insert /compact into main composer input without overwriting drafts',
+      compactMsgInserted: '✓ Inserted',
+      compactMsgCopied: '✓ Copied',
+      compactMsgDraftCopied: 'Draft kept · Copied',
+      compactMsgDraftOnly: 'Draft kept · Clear first',
+      compactMsgCopyFail: 'Copy failed',
       limitLabel: 'Context Window Limit (Tokens)',
       limitPlaceholder: 'Auto (host / reference)',
       resetLimit: 'Reset',
@@ -463,6 +484,7 @@
       inlineUsageLabel: 'Show cumulative usage (session / today total)',
       inlineContextLabel: 'Show context window progress ring',
       inlineQuotaLabel: 'Show active model quota (5h / weekly)',
+      inlineQuotaResetBarLabel: 'Show quota reset countdown clock (5h / wk)',
       inlinePortLabel: 'CDP Debug Port Override (Optional)',
       inlinePortPlaceholder: 'Auto (DevToolsActivePort / 9222)',
       inlineGuideTitle: 'Git Bash Launch Guide',
@@ -516,6 +538,9 @@
     settingsTab: 'context',
     watchdogTimer: null,
     cdpStatus: null,
+    compactFeedbackTimer: null,
+    lastUiIntentId: 0,
+    uiIntentLoopActive: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -623,6 +648,8 @@
     $('btn-lang').textContent = state.lang === 'zh-CN' ? 'EN' : '中文';
     $('btn-back-parent').textContent = t('backParent');
     $('btn-copy-summary').title = t('copySummary');
+    $('btn-settings').title = t('settingsBtnTitle');
+    $('btn-settings').setAttribute('aria-label', t('settingsBtnTitle'));
     $('lbl-settings-title').textContent = t('settingsTitle');
     $('lbl-limit-input').textContent = t('limitLabel');
     $('input-max-tokens').placeholder = t('limitPlaceholder');
@@ -661,7 +688,9 @@
     $('lbl-inline-usage').textContent = t('inlineUsageLabel');
     $('lbl-inline-context').textContent = t('inlineContextLabel');
     $('lbl-inline-quota').textContent = t('inlineQuotaLabel');
+    $('lbl-inline-quota-reset-bar').textContent = t('inlineQuotaResetBarLabel');
     $('lbl-inline-port').textContent = t('inlinePortLabel');
+    syncCompactButtonLabel();
     $('input-inline-port').placeholder = t('inlinePortPlaceholder');
     $('lbl-inline-guide').textContent = t('inlineGuideTitle');
     $('btn-copy-cdp-cmd').textContent = t('inlineCopyCmd');
@@ -734,24 +763,93 @@
     }
   }
 
+  function syncCompactButtonLabel() {
+    const btn = $('btn-copy-compact');
+    if (!btn || state.compactFeedbackTimer) return;
+    const connected = Boolean(state.cdpStatus?.connected);
+    btn.textContent = connected ? t('compactBtnInsert') : t('compactBtnCopy');
+    btn.title = connected ? t('compactBtnInsertTitle') : t('compactBtnCopyTitle');
+  }
+
+  function showCompactFeedback(label, { ok = true, durationMs = 1800 } = {}) {
+    const btn = $('btn-copy-compact');
+    if (!btn) return;
+    if (state.compactFeedbackTimer) {
+      clearTimeout(state.compactFeedbackTimer);
+      state.compactFeedbackTimer = null;
+    }
+    btn.classList.toggle('is-copied', ok);
+    btn.classList.toggle('is-error', !ok);
+    btn.textContent = label;
+    state.compactFeedbackTimer = setTimeout(() => {
+      state.compactFeedbackTimer = null;
+      btn.classList.remove('is-copied', 'is-error');
+      syncCompactButtonLabel();
+    }, durationMs);
+  }
+
   async function copyText(text, btnEl) {
-    if (!text) return;
+    if (!text) return false;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
     } catch {
+      copied = false;
+    }
+    if (!copied) {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
-      document.execCommand('copy');
+      try {
+        copied = Boolean(document.execCommand?.('copy'));
+      } catch {
+        copied = false;
+      }
       ta.remove();
     }
     if (btnEl) {
-      btnEl.classList.add('is-copied');
-      setTimeout(() => btnEl.classList.remove('is-copied'), 1200);
+      btnEl.classList.toggle('is-copied', copied);
+      btnEl.classList.toggle('is-error', !copied);
+      setTimeout(() => btnEl.classList.remove('is-copied', 'is-error'), 1200);
     }
+    return copied;
+  }
+
+  async function handleCompactButtonClick() {
+    const convId = state.focusedConversationId || state.rootConversationId || null;
+    try {
+      const res = await apiFetch('/api/composer/insert-compact', {
+        method: 'POST',
+        body: JSON.stringify({ conversationId: convId }),
+      });
+      if (res.ok) {
+        const result = await res.json();
+        if (result?.ok) {
+          showCompactFeedback(t('compactMsgInserted'), { ok: true });
+          return;
+        }
+        if (result?.reason === 'has_draft') {
+          const copied = await copyText('/compact');
+          showCompactFeedback(
+            copied ? t('compactMsgDraftCopied') : t('compactMsgDraftOnly'),
+            { ok: copied, durationMs: 2400 },
+          );
+          return;
+        }
+      }
+    } catch {
+      // CDP 插入失败时自动降级到剪贴板复制
+    }
+
+    const copied = await copyText('/compact');
+    showCompactFeedback(copied ? t('compactMsgCopied') : t('compactMsgCopyFail'), { ok: copied });
   }
 
   function renderConversationTitle(snap) {
@@ -2877,18 +2975,18 @@
   function renderCdpStatusBox() {
     const st = state.cdpStatus;
     const el = $('inline-cdp-status');
-    if (!el) return;
-    if (st && st.enabled === false) {
-      el.textContent = t('inlineStatusDisabled');
-      return;
+    if (el) {
+      if (st && st.enabled === false) {
+        el.textContent = t('inlineStatusDisabled');
+      } else if (st?.connected && st.port) {
+        el.textContent = t('inlineStatusConnected')
+          .replace('{port}', String(st.port))
+          .replace('{n}', String(st.targetCount || 1));
+      } else {
+        el.textContent = t('inlineStatusDisconnected');
+      }
     }
-    if (st?.connected && st.port) {
-      el.textContent = t('inlineStatusConnected')
-        .replace('{port}', String(st.port))
-        .replace('{n}', String(st.targetCount || 1));
-      return;
-    }
-    el.textContent = t('inlineStatusDisconnected');
+    syncCompactButtonLabel();
   }
 
   async function refreshCdpStatus() {
@@ -2898,10 +2996,20 @@
       state.cdpStatus = await res.json();
       if (!$('settings-drawer').classList.contains('hidden')) {
         renderCdpStatusBox();
+      } else {
+        syncCompactButtonLabel();
       }
     } catch {
       // CDP 状态查询失败不影响主面板
     }
+  }
+
+  function syncInlineResetBarDependency() {
+    const quotaOn = $('input-inline-quota').checked;
+    const resetInput = $('input-inline-quota-reset-bar');
+    const resetRow = $('row-inline-quota-reset-bar');
+    if (resetInput) resetInput.disabled = !quotaOn;
+    if (resetRow) resetRow.classList.toggle('is-disabled', !quotaOn);
   }
 
   function populateInlineForm(prefs) {
@@ -2913,7 +3021,9 @@
     $('input-inline-usage').checked = cfg.showUsage !== false;
     $('input-inline-context').checked = cfg.showContext !== false;
     $('input-inline-quota').checked = cfg.showQuota !== false;
+    $('input-inline-quota-reset-bar').checked = cfg.showQuotaResetBar !== false;
     $('input-inline-port').value = Number.isInteger(cfg.cdpPort) ? String(cfg.cdpPort) : '';
+    syncInlineResetBarDependency();
     showInlineFeedback('', true);
     renderCdpStatusBox();
   }
@@ -2939,6 +3049,7 @@
         showUsage: $('input-inline-usage').checked,
         showContext: $('input-inline-context').checked,
         showQuota: $('input-inline-quota').checked,
+        showQuotaResetBar: $('input-inline-quota-reset-bar').checked,
         cdpPort,
       },
     };
@@ -2994,8 +3105,46 @@
     populateInlineForm(prefs);
     switchSettingsTab(targetTab);
     $('settings-drawer').classList.remove('hidden');
+    $('btn-settings')?.classList.add('is-active');
+    $('settings-drawer').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     void refreshWatchdogStatus();
     void refreshCdpStatus();
+  }
+
+  async function pollUiIntentLoop() {
+    if (state.uiIntentLoopActive) return;
+    state.uiIntentLoopActive = true;
+    try {
+      let firstRun = true;
+      while (true) {
+        if (document.visibilityState === 'hidden' && !firstRun) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        const waitMs = firstRun ? 0 : 8000;
+        firstRun = false;
+        try {
+          const res = await apiFetch(
+            `/api/ui-intent?afterId=${encodeURIComponent(String(state.lastUiIntentId))}&waitMs=${waitMs}`,
+          );
+          if (res.ok) {
+            const data = await res.json();
+            const intent = data?.intent;
+            if (intent && intent.id > state.lastUiIntentId) {
+              state.lastUiIntentId = intent.id;
+              if (intent.type === 'openSettings') {
+                await openSettingsDrawer(intent.tab || 'inline');
+              }
+              continue;
+            }
+          }
+        } catch {
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    } finally {
+      state.uiIntentLoopActive = false;
+    }
   }
 
   async function saveWatchdogSettings() {
@@ -3169,7 +3318,7 @@
       void copyText(state.snapshot?.markdownSummary || '', $('btn-copy-summary'));
     });
     $('btn-copy-compact').addEventListener('click', () => {
-      void copyText('/compact', $('btn-copy-compact'));
+      void handleCompactButtonClick();
     });
     $('btn-back-parent').addEventListener('click', () => {
       const target = $('btn-back-parent').dataset.targetId || state.rootConversationId;
@@ -3189,7 +3338,10 @@
     $('btn-settings').addEventListener('click', () => {
       const drawer = $('settings-drawer');
       if (drawer.classList.contains('hidden')) void openSettingsDrawer('context');
-      else drawer.classList.add('hidden');
+      else {
+        drawer.classList.add('hidden');
+        $('btn-settings')?.classList.remove('is-active');
+      }
     });
     $('watchdog-badge').addEventListener('click', () => {
       const drawer = $('settings-drawer');
@@ -3197,16 +3349,21 @@
         void openSettingsDrawer('watchdog');
       } else {
         drawer.classList.add('hidden');
+        $('btn-settings')?.classList.remove('is-active');
       }
     });
     $('btn-settings-tab-context').addEventListener('click', () => switchSettingsTab('context'));
     $('btn-settings-tab-watchdog').addEventListener('click', () => switchSettingsTab('watchdog'));
     $('btn-settings-tab-inline').addEventListener('click', () => switchSettingsTab('inline'));
+    $('input-inline-quota').addEventListener('change', () => syncInlineResetBarDependency());
     $('btn-copy-cdp-cmd').addEventListener('click', () => {
       void copyText($('inline-cdp-cmd').textContent || '', $('btn-copy-cdp-cmd'));
     });
     $('btn-inline-save').addEventListener('click', () => void saveInlineSettings());
-    $('btn-close-settings').addEventListener('click', () => $('settings-drawer').classList.add('hidden'));
+    $('btn-close-settings').addEventListener('click', () => {
+      $('settings-drawer').classList.add('hidden');
+      $('btn-settings')?.classList.remove('is-active');
+    });
     $('btn-reset-limit').addEventListener('click', () => {
       $('input-max-tokens').value = '';
     });
@@ -3271,6 +3428,8 @@
     void refreshQuota(true);
     void refreshConversations();
     void refreshWatchdogStatus();
+    void refreshCdpStatus();
+    void pollUiIntentLoop();
     state.clockTimer = setInterval(() => {
       if (state.snapshot?.conversation?.isRunning) updateRunningTimer();
       const sec = Math.floor(Date.now() / 1000);

@@ -131,9 +131,17 @@ _Avoid_: 单次模型调用、整个会话
 _Avoid_: 全局实时状态栏、历史配额余量、单步模型明细
 
 **Inline Composer Status Bar（内嵌状态栏）**:
-直接嵌入 Antigravity 主聊天输入框底部工具栏的紧凑型实时指标胶囊，与右侧辅助面板共享同一套 `Context Used`、`Host Effective Limit`、吞吐率与 `Quota Group` 语义口径。
+直接嵌入 Antigravity 主聊天输入框底部工具栏的紧凑型实时指标胶囊，与右侧辅助面板共享同一套 `Context Used`、`Host Effective Limit`、吞吐率、`Quota Group` 及 `Reset Time` 倒计时进度口径。
 _Avoid_: 桌面悬浮窗、独立指标口径、客户端源码补丁
 
 **New-Chat Overview Canvas（新对话概览看板）**:
 在空白新对话主画布区域非破坏式替代宿主原生 Logo 与问候语、以贴合宿主纸感极简风格集中展示 `Account Profile`、全账户 `Quota Group` 矩阵、`Usage Ledger` 周期用量与当前预选模型上下文上限的只读内嵌概览视图。
 _Avoid_: 原生欢迎页补丁、全功能设置控制台、硬删宿主节点
+
+**Aux Pane Focus（辅助面板单向唤醒）**:
+由内嵌视图发起的单向面板打开或切换至前台语义：未打开时触发新建打开、在后台标签页时切回前台、已在前台激活时隐藏打开入口且绝不反向关闭。
+_Avoid_: 面板开关切换（Toggle）、误触发关闭按钮
+
+**Compaction Draft Guard（压缩指令草稿守卫）**:
+跨端预填 `/compact` 压缩命令的前置安全契约：仅当主输入框为空或已为 `/compact` 时就地填入并聚焦，存在其他未发送草稿时拒绝覆盖并转由剪贴板提示。
+_Avoid_: 强行覆写草稿、静默自动发送

@@ -64,6 +64,9 @@ export class PanelService {
   #cdpBridge = null;
   #prefRevision = 1;
   #lastRpcError = null;
+  #uiIntentSeq = 0;
+  #pendingUiIntent = null;
+  #uiIntentWaiters = new Set();
 
   /**
    * @param {object} deps 服务依赖
@@ -150,6 +153,84 @@ export class PanelService {
           lastSyncAt: null,
           lastError: null,
         };
+  }
+
+  /**
+   * 登记一次性面板 UI 导航意图（如由主窗口跳转打开设置页签）并立刻唤醒挂起的前端监听。
+   *
+   * @param {{ type?: string, tab?: string, ttlMs?: number }} [params] 导航参数
+   * @return {{ id: number, type: string, tab: string, expiresAt: number }}
+   */
+  requestUiIntent({ type = 'openSettings', tab = 'inline', ttlMs = 15000 } = {}) {
+    const validTab = tab === 'watchdog' || tab === 'context' ? tab : 'inline';
+    const intent = {
+      id: ++this.#uiIntentSeq,
+      type: type === 'openSettings' ? 'openSettings' : 'openSettings',
+      tab: validTab,
+      expiresAt: Date.now() + Math.max(1000, Math.min(60000, Number(ttlMs) || 15000)),
+    };
+    this.#pendingUiIntent = intent;
+    for (const notify of [...this.#uiIntentWaiters]) {
+      notify();
+    }
+    return { ...intent };
+  }
+
+  /**
+   * 获取或长轮询等待待处理的一次性 UI 导航意图（仅消费一次即清除）。
+   *
+   * @param {{ afterId?: number, waitMs?: number }} [params] 轮询游标与超时时长
+   * @return {Promise<{ intent: object|null }>}
+   */
+  waitForUiIntent({ afterId = 0, waitMs = 0 } = {}) {
+    const tryConsume = () => {
+      const cur = this.#pendingUiIntent;
+      if (!cur) return null;
+      if (cur.expiresAt <= Date.now()) {
+        this.#pendingUiIntent = null;
+        return null;
+      }
+      if (cur.id <= afterId) return null;
+      this.#pendingUiIntent = null;
+      return { ...cur };
+    };
+
+    const immediate = tryConsume();
+    if (immediate || waitMs <= 0) {
+      return Promise.resolve({ intent: immediate });
+    }
+
+    const boundedMs = Math.max(100, Math.min(10000, Number(waitMs) || 8000));
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (intent) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.#uiIntentWaiters.delete(onSignal);
+        resolve({ intent });
+      };
+      const onSignal = () => {
+        const next = tryConsume();
+        if (next) done(next);
+      };
+      const timer = setTimeout(() => done(null), boundedMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.#uiIntentWaiters.add(onSignal);
+    });
+  }
+
+  /**
+   * 尝试通过 CDP 向匹配的主窗口聊天输入框安全填入 `/compact`。
+   *
+   * @param {{ conversationId?: string|null }} [params] 目标会话线索
+   * @return {Promise<{ ok: boolean, mode?: string, reason?: string }>}
+   */
+  async insertCompactInHost({ conversationId = null } = {}) {
+    if (!this.#cdpBridge || typeof this.#cdpBridge.insertCompact !== 'function') {
+      return { ok: false, reason: 'cdp_unavailable' };
+    }
+    return this.#cdpBridge.insertCompact({ conversationId });
   }
 
   /**
@@ -584,6 +665,23 @@ async function startSidecar() {
   app.api('/api/preferences', () => service.getPreferences(), 'GET');
   app.api('/api/preferences', (data) => service.updatePreferences(data), 'POST');
   app.api('/api/cdp/status', () => service.getCdpStatus(), 'GET');
+  app.api(
+    '/api/ui-intent',
+    (data) =>
+      service.waitForUiIntent({
+        afterId: Number(data.afterId) || 0,
+        waitMs: Number(data.waitMs) || 0,
+      }),
+    'GET',
+  );
+  app.api(
+    '/api/composer/insert-compact',
+    (data) =>
+      service.insertCompactInHost({
+        conversationId: data.conversationId || app.config.conversationId || null,
+      }),
+    'POST',
+  );
   app.api('/api/watchdog/status', () => service.getWatchdogStatus(), 'GET');
   app.api(
     '/api/watchdog/test',

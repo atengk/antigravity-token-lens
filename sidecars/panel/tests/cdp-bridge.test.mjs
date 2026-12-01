@@ -9,6 +9,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { CdpBridge, buildInlineStatePayload } from '../cdp-bridge.mjs';
+import { PanelService } from '../main.mjs';
+import { PreferencesStore } from '../store.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 function createFakeClient() {
   const emitter = new EventEmitter();
@@ -354,7 +359,7 @@ test('CdpBridge 仅开放只读查询、强制 force:false 配额缓存并严格
   assert.ok(methods.includes('Page.addScriptToEvaluateOnNewDocument'));
   assert.ok(methods.includes('Runtime.evaluate'));
 
-  // 1) 拒绝非白名单写操作
+  // 1) 拒绝非白名单写操作（允许 openPanelSettings 一次性 UI 导航意图但不碰偏好存储）
   client.emitEvent('Runtime.bindingCalled', {
     name: '__tokenLensCall',
     payload: JSON.stringify({ reqId: 'r-bad', action: 'updatePreferences', patch: { lang: 'en' } }),
@@ -363,6 +368,20 @@ test('CdpBridge 仅开放只读查询、强制 force:false 配额缓存并严格
   assert.equal(service.calls.updatePrefs, 0);
   const badEval = client.sent.filter((s) => s.method === 'Runtime.evaluate').at(-1);
   assert.ok(badEval.params.expression.includes('"forbidden_action"'));
+
+  const intents = [];
+  service.requestUiIntent = (arg) => {
+    intents.push(arg);
+    return { id: 1, ...arg };
+  };
+  client.emitEvent('Runtime.bindingCalled', {
+    name: '__tokenLensCall',
+    payload: JSON.stringify({ reqId: 'r-settings', action: 'openPanelSettings', tab: 'inline' }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(intents.length, 1);
+  assert.deepEqual(intents[0], { type: 'openSettings', tab: 'inline' });
+  assert.equal(service.calls.updatePrefs, 0);
 
   // 2) 空白新对话（无 cascadeId）不调用 getSnapshot 串台，但按输入框所选模型匹配配额且 force:false
   client.emitEvent('Runtime.bindingCalled', {
@@ -608,4 +627,106 @@ test('buildInlineStatePayload 下发遵循 ADR-0007 的 Turn Receipt 投影并�
     },
   });
   assert.deepEqual(disabledPayload.responseTurns, []);
+});
+
+test('CdpBridge.insertCompact 按 conversationId 与焦点精确路由并防止多窗口误填', async () => {
+  const service = createFakePanelService();
+  const makeTargetClient = (probeVal, insertVal) => {
+    const c = createFakeClient();
+    c.send = async (method, params = {}) => {
+      c.sent.push({ method, params });
+      if (method === 'Runtime.evaluate') {
+        if (String(params.expression).includes('__tokenLensProbeTarget')) {
+          return { result: { value: probeVal } };
+        }
+        if (String(params.expression).includes('__tokenLensInsertCompact')) {
+          return { result: { value: insertVal } };
+        }
+      }
+      return {};
+    };
+    return c;
+  };
+
+  const c1 = makeTargetClient(
+    { hasComposer: true, cascadeId: 'conv-aaa', focused: false },
+    { ok: true, mode: 'inserted', target: 'c1' },
+  );
+  const c2 = makeTargetClient(
+    { hasComposer: true, cascadeId: 'conv-bbb', focused: false },
+    { ok: false, reason: 'has_draft' },
+  );
+
+  const clientMap = new Map([
+    ['w1', c1],
+    ['w2', c2],
+  ]);
+  const bridge = new CdpBridge({
+    panelService: service,
+    inlineScriptSource: 'window.__test = true;',
+    discoverFn: async () => ({
+      port: 9222,
+      source: 'default',
+      targets: [
+        { id: 'w1', type: 'page', title: 'A', url: 'vscode-file://a.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/w1' },
+        { id: 'w2', type: 'page', title: 'B', url: 'vscode-file://b.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/w2' },
+      ],
+    }),
+    connectFn: async (url) => clientMap.get(url.split('/').pop()),
+  });
+
+  // 未连接时返回 cdp_unavailable
+  assert.deepEqual(await bridge.insertCompact({ conversationId: 'conv-aaa' }), {
+    ok: false,
+    reason: 'cdp_unavailable',
+  });
+
+  await bridge.reconcileOnce();
+
+  // 按 conversationId 精确选中 w1
+  const res1 = await bridge.insertCompact({ conversationId: 'conv-aaa' });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.target, 'c1');
+
+  // 按 conversationId 精确选中 w2 并返回 has_draft
+  const res2 = await bridge.insertCompact({ conversationId: 'conv-bbb' });
+  assert.equal(res2.ok, false);
+  assert.equal(res2.reason, 'has_draft');
+
+  // 无匹配 conversationId 且均未聚焦时绝不瞎填，返回 ambiguous_target
+  const resAmb = await bridge.insertCompact({ conversationId: 'conv-unknown' });
+  assert.equal(resAmb.ok, false);
+  assert.equal(resAmb.reason, 'ambiguous_target');
+
+  bridge.stop();
+});
+
+test('PanelService.requestUiIntent 与 waitForUiIntent 支持一次性消费、过期淘汰与长轮询即时唤醒', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-intent-'));
+  try {
+    const service = new PanelService({
+      lsClient: {},
+      prefs: new PreferencesStore(dir),
+      paths: { dataDir: dir, appDataCandidates: [] },
+    });
+
+    // 1) 请求打开 inline 设置后，首次立即消费成功，第二次返回 null
+    const req1 = service.requestUiIntent({ type: 'openSettings', tab: 'inline', ttlMs: 5000 });
+    assert.equal(req1.tab, 'inline');
+    const c1 = await service.waitForUiIntent({ afterId: 0, waitMs: 0 });
+    assert.equal(c1.intent?.id, req1.id);
+    assert.equal(c1.intent?.tab, 'inline');
+    const c2 = await service.waitForUiIntent({ afterId: 0, waitMs: 0 });
+    assert.equal(c2.intent, null);
+
+    // 2) 长轮询挂起期间收到新意图后立即唤醒
+    const pendingWait = service.waitForUiIntent({ afterId: req1.id, waitMs: 5000 });
+    await new Promise((r) => setTimeout(r, 15));
+    const req2 = service.requestUiIntent({ type: 'openSettings', tab: 'watchdog' });
+    const resolved = await pendingWait;
+    assert.equal(resolved.intent?.id, req2.id);
+    assert.equal(resolved.intent?.tab, 'watchdog');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

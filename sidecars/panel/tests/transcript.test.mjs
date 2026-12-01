@@ -165,11 +165,12 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
       showUsage: true,
       showContext: true,
       showQuota: true,
+      showQuotaResetBar: true,
       cdpPort: null,
     });
 
     const inlineUpdated = await store.update({
-      inlineStatus: { showEmptyOverview: false, showTurnReceipt: false, showUsage: false, cdpPort: 9222 },
+      inlineStatus: { showEmptyOverview: false, showTurnReceipt: false, showUsage: false, showQuotaResetBar: false, cdpPort: 9222 },
     });
     assert.equal(inlineUpdated.inlineStatus.enabled, true);
     assert.equal(inlineUpdated.inlineStatus.showEmptyOverview, false);
@@ -178,6 +179,7 @@ test('PreferencesStore 支持原子更新、阈值校对与覆盖清除', async 
     assert.equal(inlineUpdated.inlineStatus.showUsage, false);
     assert.equal(inlineUpdated.inlineStatus.showContext, true);
     assert.equal(inlineUpdated.inlineStatus.showQuota, true);
+    assert.equal(inlineUpdated.inlineStatus.showQuotaResetBar, false);
     assert.equal(inlineUpdated.inlineStatus.cdpPort, 9222);
 
     const inlineCleared = await store.update({
