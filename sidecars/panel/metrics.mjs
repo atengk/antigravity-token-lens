@@ -70,6 +70,7 @@ const MODEL_FAMILY_PATTERNS = [
   [/gemini[-_\s]*4[-_\s]*hydrogen/, 'gemini-4-hydrogen'],
   [/gemini[-_\s]*4[-_\s]*argon/, 'gemini-4-argon'],
   [/gemini[-_\s]*4[-_\s]*carbon/, 'gemini-4-carbon'],
+  [/gemini[-_\s]*(?:4[-_\s]*)?helium/, 'gemini-helium'],
   [/orchestrator.*neon/, 'orchestrator-neon'],
   [/orchestrator.*(?:argon|g1[-_\s]*pro)/, 'orchestrator-argon'],
   [/gemini[-_\s]*3\.8[-_\s]*flash/, 'gemini-3.8-flash'],

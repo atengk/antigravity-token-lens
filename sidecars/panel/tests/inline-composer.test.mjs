@@ -842,3 +842,28 @@ test('mountRuntime 在切换保活隐藏会话与后端短暂返回 ok:false 时
     sandbox.__tokenLensInlineDestroy?.();
   }
 });
+
+test('inspectAuxPaneState 兼容新版顶栏 toggle-aux-sidebar 并继续屏蔽侧栏容器', () => {
+  const helpers = loadInlineHelpers();
+  const makeBtn = (testId, ariaLabel, left = 1788, top = 11) => ({
+    tagName: 'BUTTON',
+    parentElement: null,
+    offsetParent: {},
+    getAttribute: (k) => (k === 'data-testid' ? testId : k === 'aria-label' ? ariaLabel : null),
+    getBoundingClientRect: () => ({ top, left, width: 28, height: 28 }),
+    textContent: '',
+  });
+  const toggleAuxBtn = makeBtn('toggle-aux-sidebar', 'Toggle Side Panel', 1788, 11);
+  const fakeSidebarBtn = makeBtn('sidebar-toggle', 'Toggle Side Panel', 1788, 11);
+
+  const doc = {
+    querySelectorAll: (sel) => {
+      if (sel === 'button, [role="button"]') return [fakeSidebarBtn, toggleAuxBtn];
+      return [];
+    },
+  };
+  const win = { innerWidth: 1920 };
+  const state = helpers.inspectAuxPaneState(doc, win, null);
+  assert.equal(state.status, 'closed');
+  assert.equal(state.expandBtn, toggleAuxBtn);
+});

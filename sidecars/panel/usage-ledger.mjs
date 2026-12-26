@@ -130,6 +130,7 @@ const FAMILY_DISPLAY_NAMES = new Map([
   ['gemini-4-neon', 'Gemini 4 Neon'],
   ['gemini-4-argon', 'Gemini 4 Argon'],
   ['gemini-4-carbon', 'Gemini 4 Carbon'],
+  ['gemini-helium', 'Gemini Helium'],
   ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
   ['gemini-2.5-pro', 'Gemini 2.5 Pro'],
   ['gemini-2.5-flash', 'Gemini 2.5 Flash'],
@@ -141,6 +142,14 @@ const FAMILY_DISPLAY_NAMES = new Map([
   ['orchestrator-argon', 'Orchestrator (Argon)'],
   ['gpt-oss-120b', 'GPT-OSS 120B'],
 ]);
+
+function normalizeLedgerModelKey(rawKey) {
+  const key = String(rawKey || 'unknown').trim().toLowerCase();
+  if (/^gemini[-_\s]*(?:4[-_\s]*)?helium(?:[-_](?:low|medium|high|xhigh|thinking))?$/.test(key)) {
+    return 'gemini-helium';
+  }
+  return key || 'unknown';
+}
 
 function formatModelFamilyLabel(modelKey, fallbackDisplay) {
   if (modelKey && FAMILY_DISPLAY_NAMES.has(modelKey)) {
@@ -662,10 +671,19 @@ export function aggregateUsageByPeriod(
         convOut += out;
         convTurns += turns;
 
-        let mSlot = modelAgg.get(modelKey);
+        const canonModelKey = normalizeLedgerModelKey(modelKey);
+        let mSlot = modelAgg.get(canonModelKey);
         if (!mSlot) {
-          mSlot = { modelKey, model: st.model || modelKey, uncachedInput: 0, cacheRead: 0, output: 0, totalTokens: 0, turns: 0 };
-          modelAgg.set(modelKey, mSlot);
+          mSlot = {
+            modelKey: canonModelKey,
+            model: formatModelFamilyLabel(canonModelKey, st.model || canonModelKey),
+            uncachedInput: 0,
+            cacheRead: 0,
+            output: 0,
+            totalTokens: 0,
+            turns: 0,
+          };
+          modelAgg.set(canonModelKey, mSlot);
         }
         mSlot.uncachedInput += inp;
         mSlot.cacheRead += cr;

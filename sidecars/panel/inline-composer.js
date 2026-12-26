@@ -12,12 +12,12 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-12-01-14';
+  const SCRIPT_VERSION = '2026-12-26-02';
   const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
   const PREHIDE_FAILSAFE_MS = 1600;
   const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';
   const HOME_ACTIVE_MSG_RE =
-    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i]';
+    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i], [data-testid="agent-response"]';
   const CALL_TIMEOUT_MS = 12000;
   const MAX_STALE_FAIL_COUNT = 6;
   const MAX_BAR_HIDE_FAIL_COUNT = 24;
@@ -688,7 +688,13 @@
         if (cur.getAttribute?.(attr) !== null && cur.getAttribute?.(attr) !== undefined) return true;
       }
       const tid = String(cur.getAttribute?.('data-testid') || '');
-      if (/conversation-turn|user-message|assistant-message|sidebar/i.test(tid)) return true;
+      // 保留顶栏右侧 toggle-aux-sidebar 按钮（新版 Antigravity 用来展开侧边辅助面板），仅排除真实侧栏容器
+      if (
+        /conversation-turn|user-message|assistant-message|agent-response/i.test(tid) ||
+        (/sidebar/i.test(tid) && !/toggle[-_]aux[-_]sidebar/i.test(tid))
+      ) {
+        return true;
+      }
       if (String(cur.tagName || '').toUpperCase() === 'NAV') return true;
       cur = cur.parentElement;
     }
@@ -1087,7 +1093,7 @@
       position: relative;
       flex: 0 0 auto;
       margin-left: auto;
-      margin-right: 6px;
+      margin-right: 2px;
       font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       z-index: 20;
     }
@@ -1103,8 +1109,8 @@
       --tl-track: rgba(148, 163, 184, 0.28);
       --tl-qring-track: rgba(148, 163, 184, 0.24);
       --tl-qring-fill: rgba(8, 145, 178, 0.82);
-      --tl-accent: #2563eb;
-      --tl-ok: #2563eb;
+      --tl-accent: var(--primary, #2563eb);
+      --tl-ok: var(--primary, #2563eb);
       --tl-warn: #d97706;
       --tl-crit: #dc2626;
       --tl-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
@@ -1125,8 +1131,8 @@
       --tl-track: rgba(148, 163, 184, 0.26);
       --tl-qring-track: rgba(148, 163, 184, 0.24);
       --tl-qring-fill: rgba(56, 189, 248, 0.80);
-      --tl-accent: #3186ff;
-      --tl-ok: #3186ff;
+      --tl-accent: var(--primary, #3186ff);
+      --tl-ok: var(--primary, #3186ff);
       --tl-warn: #f59e0b;
       --tl-crit: #f87171;
       --tl-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
@@ -1136,7 +1142,7 @@
       align-items: center;
       gap: 0;
       height: 24px;
-      padding: 0 6px;
+      padding: 0 5px;
       border-radius: 6px;
       border: 0;
       background: transparent;
@@ -1156,7 +1162,7 @@
     .tl-seg {
       display: inline-flex;
       align-items: center;
-      gap: 3.5px;
+      gap: 3px;
     }
     .tl-dim {
       color: var(--tl-muted);
@@ -1169,7 +1175,7 @@
     .tl-qitem {
       display: inline-flex;
       align-items: center;
-      gap: 3px;
+      gap: 2px;
     }
     .qring {
       width: 11px;
@@ -1190,13 +1196,13 @@
       transition: stroke-dashoffset 0.25s ease;
     }
     .tl-dot {
-      margin: 0 5px;
+      margin: 0 3.5px;
       color: var(--tl-dot);
       font-weight: 600;
       pointer-events: none;
     }
     .tl-dot-sm {
-      margin: 0 2.5px;
+      margin: 0 1.5px;
       color: var(--tl-dot);
     }
     .tl-muted {

@@ -629,3 +629,12 @@ test('resolvePreChatContextEstimate 按覆盖优先、参考兜底解析预选�
   assert.equal(emptyEst.maxTokens, null);
   assert.equal(emptyEst.maxSource, 'unknown');
 });
+
+test('resolveModelInfo 将 Gemini Helium 各档位与响应 ID 统一归并为 gemini-helium', () => {
+  const r1 = resolveModelInfo(null, 'Gemini Helium (XHigh)', 'gemini-helium-xhigh');
+  const r2 = resolveModelInfo(null, 'Gemini Helium (High)', 'gemini-helium-high');
+  const r3 = resolveModelInfo(null, null, 'gemini-helium-medium');
+  assert.equal(r1.key, 'gemini-helium');
+  assert.equal(r2.key, 'gemini-helium');
+  assert.equal(r3.key, 'gemini-helium');
+});

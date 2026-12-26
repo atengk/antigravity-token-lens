@@ -601,3 +601,31 @@ test('createTurnReceiptController 在最新轮运行且出现无标签用户页�
   assert.ok(reply2.footerRow.querySelector('[data-tl-turn-receipt="1"]'));
   ctrl.destroy();
 });
+
+test('findAssistantFooterAnchors 兼容新版 data-testid="agent-response" 包裹结构', () => {
+  const mod = loadReceiptModule();
+  const body = createFakeElement('body');
+  const chatPane = createFakeElement('main', { className: 'chat-pane' });
+  const agentResp = createFakeElement('div', { attrs: { 'data-testid': 'agent-response' } });
+  const footerRow = createFakeElement('div', { className: 'flex items-center gap-1' });
+  const btnCopy = createFakeElement('button', { attrs: { 'aria-label': 'Copy' } });
+  btnCopy.appendChild(createFakeElement('svg'));
+  const btnUp = createFakeElement('button', { attrs: { 'aria-label': 'Thumbs up' } });
+  btnUp.appendChild(createFakeElement('svg'));
+  const btnDown = createFakeElement('button', { attrs: { 'aria-label': 'Thumbs down' } });
+  btnDown.appendChild(createFakeElement('svg'));
+  const timeEl = createFakeElement('span', { text: '2m ago' });
+  footerRow.append(btnCopy, btnUp, btnDown, timeEl);
+  agentResp.appendChild(footerRow);
+
+  const composerRoot = createFakeElement('div', { className: 'composer-root' });
+  composerRoot.appendChild(createFakeElement('textarea'));
+  chatPane.append(agentResp, composerRoot);
+  body.appendChild(chatPane);
+
+  const { doc } = createFakeDocAndWin(body);
+  const anchors = mod.findAssistantFooterAnchors(doc, composerRoot);
+  assert.equal(anchors.length, 1);
+  assert.equal(anchors[0].footerRow, footerRow);
+  assert.equal(anchors[0].confidence, 'high');
+});

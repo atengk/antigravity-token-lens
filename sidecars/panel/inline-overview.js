@@ -14,7 +14,7 @@
     /(?:Welcome\s+back|Good\s+to\s+see\s+you|Hey\s+[^,!.?]{1,40}[,!]|Hi\s+[^,!.?]{1,40}[,!]|Good\s+(?:morning|afternoon|evening)|Where\s+should\s+we\s+pick\s+up|What(?:'s|\s+is|\s+should|\s+would|\s+are)\s+(?:next|we|you)|How\s+can\s+I\s+help|Ready\s+to\s+build|Let'?s\s+build|欢迎回来|开始新对话|有什么.*帮)/i;
   const WELCOME_ATTR_RE = /(?:welcome|empty[-_]?state|zero[-_]?state|home[-_]?greeting)/i;
   const ACTIVE_MSG_SELECTOR =
-    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i]';
+    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i], [data-testid="agent-response"]';
   const EXCLUDED_CONTAINER_RE =
     /(?:sidebar|side-bar|activitybar|statusbar|panel|terminal|xterm|monaco-editor|quick-input|inline-edit|inline-chat)/i;
   const INTERACTIVE_SELECTOR = 'button, input, textarea, select, [role="button"], [contenteditable="true"]';
@@ -497,21 +497,32 @@
     html[data-tl-home-overview="1"] [data-tl-hidden-welcome="1"] { display: none !important; }
     html[data-tl-home-overview="1"] .agy-home .home-greeting-mark,
     html[data-tl-home-overview="1"] .agy-home .home-greeting-title { display: none !important; }
-    html[data-tl-home-overview="1"] [data-tl-upper-zone="1"] { justify-content: flex-end !important; padding-bottom: clamp(64px, 8vh, 96px) !important; }
+    html[data-tl-home-overview="1"] [data-tl-ov-widen="1"] { width: 100% !important; max-width: none !important; min-width: 0 !important; align-self: stretch !important; box-sizing: border-box !important; }
+    html[data-tl-home-overview="1"] [data-tl-upper-zone="1"] { justify-content: safe flex-end !important; min-height: 0 !important; overflow-y: auto !important; padding-bottom: var(--tl-ov-pad-bottom, clamp(32px, 5vh, 56px)) !important; }
   `;
+
+  const ensureStyleTag = (doc) => {
+    const targetHead = doc.head || (doc.documentElement && doc.documentElement !== doc.body ? doc.documentElement : null);
+    if (!targetHead) return;
+    const existing = doc.getElementById?.(HOST_LAYOUT_STYLE_ID);
+    if (existing) {
+      if (existing.textContent !== HOST_LAYOUT_CSS) {
+        existing.textContent = HOST_LAYOUT_CSS;
+      }
+      return;
+    }
+    const st = doc.createElement('style');
+    st.id = HOST_LAYOUT_STYLE_ID;
+    st.textContent = HOST_LAYOUT_CSS;
+    targetHead.appendChild(st);
+  };
 
   function setPrehide(doc, active) {
     try {
       if (!doc) return;
       if (active) {
         doc.documentElement?.setAttribute?.('data-tl-home-prehide', '1');
-        const targetHead = doc.head || (doc.documentElement && doc.documentElement !== doc.body ? doc.documentElement : null);
-        if (targetHead && !doc.getElementById?.(HOST_LAYOUT_STYLE_ID)) {
-          const st = doc.createElement('style');
-          st.id = HOST_LAYOUT_STYLE_ID;
-          st.textContent = HOST_LAYOUT_CSS;
-          targetHead.appendChild(st);
-        }
+        ensureStyleTag(doc);
       } else {
         doc.documentElement?.removeAttribute?.('data-tl-home-prehide');
       }
@@ -599,8 +610,8 @@
       --ov-track: rgba(15, 23, 42, 0.085);
       --ov-bar-muted: rgba(15, 23, 42, 0.14);
       --ov-bar-hover: rgba(15, 23, 42, 0.28);
-      --ov-primary: #2563eb;
-      --ov-primary-soft: rgba(37, 99, 235, 0.09);
+      --ov-primary: var(--primary, #2563eb);
+      --ov-primary-soft: color-mix(in srgb, var(--ov-primary) 10%, transparent);
       --ov-ok: #10b981;
       --ov-idle: #94a3b8;
       --ov-warn: #d97706;
@@ -628,8 +639,8 @@
       --ov-track: rgba(255, 255, 255, 0.095);
       --ov-bar-muted: rgba(255, 255, 255, 0.16);
       --ov-bar-hover: rgba(255, 255, 255, 0.30);
-      --ov-primary: #60a5fa;
-      --ov-primary-soft: rgba(96, 165, 250, 0.14);
+      --ov-primary: var(--primary, #60a5fa);
+      --ov-primary-soft: color-mix(in srgb, var(--ov-primary) 16%, transparent);
       --ov-ok: #34d399;
       --ov-idle: #64748b;
       --ov-warn: #f59e0b;
@@ -733,6 +744,11 @@
       gap: 30px;
       align-items: start;
     }
+    .ov-root.is-narrow .ov-top {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
     .ov-root.is-narrow .ov-editorial-grid {
       grid-template-columns: 1fr;
       gap: 18px;
@@ -804,6 +820,7 @@
     .ov-kpi-lbl { font-size: 11.5px; color: var(--ov-muted); white-space: nowrap; }
     .ov-soft-panel {
       background: var(--ov-soft);
+      border: 1px solid var(--ov-border);
       border-radius: 13px;
       padding: 15px 17px;
       display: flex;
@@ -906,7 +923,10 @@
     .ov-mini-fill { height: 100%; border-radius: 999px; opacity: 0.72; }
     .ov-qgroups { display: flex; flex-direction: column; gap: 13px; }
     .ov-qgroup {
+      position: relative;
+      overflow: hidden;
       background: var(--ov-soft);
+      border: 1px solid var(--ov-border);
       border-radius: 13px;
       padding: 14px 16px;
       display: flex;
@@ -914,7 +934,17 @@
       gap: 9px;
     }
     .ov-qgroup.is-selected {
-      border-left: 2.5px solid var(--ov-primary);
+      border-color: color-mix(in srgb, var(--ov-primary) 28%, var(--ov-border));
+    }
+    .ov-qgroup.is-selected::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 10px;
+      bottom: 10px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--ov-primary);
     }
     .ov-qgroup-head {
       display: flex;
@@ -1016,6 +1046,7 @@
     let lastRenderKey = '';
     let lastComposerWidth = 0;
     let upperZoneEl = null;
+    let widenedEls = [];
 
     const el = (tag, className, text) => {
       const node = doc.createElement(tag);
@@ -1029,13 +1060,7 @@
         if (active) {
           doc.documentElement?.removeAttribute?.('data-tl-home-prehide');
           doc.documentElement?.setAttribute?.('data-tl-home-overview', '1');
-          const targetHead = doc.head || (doc.documentElement && doc.documentElement !== doc.body ? doc.documentElement : null);
-          if (targetHead && !doc.getElementById?.(HOST_LAYOUT_STYLE_ID)) {
-            const st = doc.createElement('style');
-            st.id = HOST_LAYOUT_STYLE_ID;
-            st.textContent = HOST_LAYOUT_CSS;
-            targetHead.appendChild(st);
-          }
+          ensureStyleTag(doc);
         } else {
           doc.documentElement?.removeAttribute?.('data-tl-home-overview');
         }
@@ -1102,8 +1127,76 @@
       });
     };
 
+    const clearWidenedEls = () => {
+      for (const node of widenedEls) {
+        try {
+          node.removeAttribute?.('data-tl-ov-widen');
+        } catch {
+          // 忽略已卸载节点
+        }
+      }
+      widenedEls = [];
+    };
+
+    const syncWidenedAndClearance = (mountParent, composerDock, chatPane, targetW) => {
+      const prevSet = new Set(widenedEls);
+      const nextWidened = [];
+      let cur = mountParent;
+      const chatRect = getRectSafe(chatPane);
+      const minComfortW = Math.min(targetW + 32, chatRect?.width ? chatRect.width - 16 : targetW + 32);
+
+      // 沿挂点向上解除宿主窄列 max-width 约束（包含作为直接父层的 chatPane 自身若被限宽，但不触碰含 composerDock 以外的根壳层）
+      for (let d = 0; d < 6 && cur && cur !== doc.body && cur !== doc.documentElement; d++) {
+        if (composerDock && (cur === composerDock || cur.contains?.(composerDock))) break;
+        const alreadyWidened = prevSet.has(cur) || cur.getAttribute?.('data-tl-ov-widen') === '1';
+        const r = getRectSafe(cur);
+        const maxWVal = (() => {
+          try {
+            return win?.getComputedStyle?.(cur)?.maxWidth || '';
+          } catch {
+            return '';
+          }
+        })();
+        const hasMaxCap = Boolean(maxWVal && maxWVal !== 'none' && maxWVal !== '100%');
+        const tooNarrow = Boolean(r && r.width > 0 && r.width < minComfortW - 2);
+        // 保留已拓宽节点，避免拓宽后 width 达标导致下一轮误撤回引发显隐宽窄震荡
+        if (alreadyWidened || hasMaxCap || tooNarrow) {
+          nextWidened.push(cur);
+        }
+        if (cur === chatPane) break;
+        cur = cur.parentElement;
+      }
+
+      const nextSet = new Set(nextWidened);
+      for (const oldEl of prevSet) {
+        if (!nextSet.has(oldEl)) {
+          oldEl.removeAttribute?.('data-tl-ov-widen');
+        }
+      }
+      for (const node of nextWidened) {
+        if (node.getAttribute?.('data-tl-ov-widen') !== '1') {
+          node.setAttribute?.('data-tl-ov-widen', '1');
+        }
+      }
+      widenedEls = nextWidened;
+
+      if (upperZoneEl) {
+        const uRect = getRectSafe(upperZoneEl);
+        const cRect = getRectSafe(composerDock);
+        // 若宿主将输入框绝对/悬浮定位叠加在欢迎区下方，按实测重叠高度留出底部安全间距
+        if (uRect && cRect && uRect.bottom > cRect.top - 16) {
+          const padBottom = Math.round(Math.max(32, uRect.bottom - cRect.top + 28));
+          upperZoneEl.style?.setProperty?.('--tl-ov-pad-bottom', `${padBottom}px`);
+        } else {
+          upperZoneEl.style?.removeProperty?.('--tl-ov-pad-bottom');
+        }
+      }
+    };
+
     const unmount = () => {
       ensureHostLayoutStyle(false);
+      clearWidenedEls();
+      upperZoneEl?.style?.removeProperty?.('--tl-ov-pad-bottom');
       upperZoneEl?.removeAttribute?.('data-tl-upper-zone');
       upperZoneEl = null;
       stopCountdown();
@@ -1153,11 +1246,13 @@
         mountParent.insertBefore(hostEl, primaryEl);
       }
 
-      // 将上方独立画布区贴近下方输入框收敛定位，并适度放宽桌面视图宽度至 780..840px 消除局促小框感
+      // 将上方独立画布区贴近下方输入框收敛定位，并适度放宽桌面视图宽度至 820..880px 消除局促小框感
       const scope = findChatContainerAndComposerDock(doc, composerRoot, win || root);
+      const chatPane = scope?.chatPane || null;
       const composerDock = scope?.composerDock || composerRoot;
       const isUpperOnly = Boolean(mountParent && (!composerDock || !mountParent.contains?.(composerDock)));
       if (upperZoneEl && upperZoneEl !== mountParent) {
+        upperZoneEl.style?.removeProperty?.('--tl-ov-pad-bottom');
         upperZoneEl.removeAttribute?.('data-tl-upper-zone');
         upperZoneEl = null;
       }
@@ -1173,16 +1268,17 @@
         lastComposerWidth = targetW;
         rootWrap.style?.setProperty?.('--ov-max-w', `${targetW}px`);
       }
+      syncWidenedAndClearance(mountParent, composerDock, chatPane, targetW);
 
       if (!resizeObs && typeof win.ResizeObserver === 'function') {
         resizeObs = new win.ResizeObserver((entries) => {
           const w = entries?.[0]?.contentRect?.width || rootWrap?.clientWidth || hostEl?.clientWidth || 740;
-          rootWrap?.classList.toggle('is-narrow', w < 580);
+          rootWrap?.classList.toggle('is-narrow', w < 620);
         });
         resizeObs.observe(hostEl);
       } else if (rootWrap) {
         const w = rootWrap.clientWidth || hostEl.clientWidth || 740;
-        rootWrap.classList.toggle('is-narrow', w < 580);
+        rootWrap.classList.toggle('is-narrow', w < 620);
       }
 
       return true;

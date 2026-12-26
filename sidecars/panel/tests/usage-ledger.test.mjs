@@ -231,3 +231,32 @@ test('PanelService.getUsageStats 与 getConversations 支持多周期统计与�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('aggregateUsageByPeriod 将持久化账本中的 gemini-helium 各档位键合并为单一模型家族行', () => {
+  const convId = makeUuid(20);
+  const doc = {
+    conversations: {
+      [convId]: {
+        title: 'Helium 档位合并',
+        subagentIds: [],
+        byDay: {
+          '2026-12-26': {
+            'gemini-helium-xhigh': { model: 'Gemini Helium', uncachedInput: 1000, cacheRead: 2000, output: 100, turns: 2 },
+            'gemini-helium-high': { model: 'Gemini Helium', uncachedInput: 500, cacheRead: 1500, output: 200, turns: 1 },
+            'gemini-helium-medium': { model: 'Gemini Helium', uncachedInput: 200, cacheRead: 300, output: 50, turns: 1 },
+          },
+        },
+      },
+    },
+  };
+  const res = aggregateUsageByPeriod(doc, {
+    period: 'day',
+    targetKey: '2026-12-26',
+    nowMs: new Date(2026, 11, 26, 12, 0, 0).getTime(),
+  });
+  assert.equal(res.byModel.length, 1);
+  assert.equal(res.byModel[0].modelKey, 'gemini-helium');
+  assert.equal(res.byModel[0].model, 'Gemini Helium');
+  assert.equal(res.byModel[0].totalTokens, 5850);
+  assert.equal(res.byModel[0].turns, 4);
+});

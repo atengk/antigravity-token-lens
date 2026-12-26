@@ -14,7 +14,7 @@
   const HOVER_CLOSE_DELAY_MS = 220;
 
   const ACTIVE_MSG_SELECTOR =
-    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i]';
+    '[data-message-id], [data-testid*="conversation-turn" i], [data-testid*="user-message" i], [data-testid*="assistant-message" i], [data-testid="agent-response"]';
   const EXCLUDED_CONTAINER_RE =
     /(?:sidebar|side-bar|activitybar|statusbar|panel|terminal|xterm|monaco-editor|quick-input|inline-edit|inline-chat)/i;
 
@@ -220,7 +220,7 @@
       if (/user[-_]?(?:message|prompt|bubble|query)/i.test(testId) || /^(?:user|human)$/i.test(roleAttr.trim())) {
         return true;
       }
-      if (/assistant[-_]?message|conversation[-_]?turn/i.test(testId) || /^(?:assistant|model|bot)$/i.test(roleAttr.trim())) {
+      if (/assistant[-_]?message|agent[-_]?response|conversation[-_]?turn/i.test(testId) || /^(?:assistant|model|bot)$/i.test(roleAttr.trim())) {
         return false;
       }
       cur = cur.parentElement;
@@ -552,8 +552,8 @@
       --tl-border: rgba(15, 23, 42, 0.14);
       --tl-soft: rgba(15, 23, 42, 0.045);
       --tl-track: rgba(148, 163, 184, 0.28);
-      --tl-accent: #2563eb;
-      --tl-ok: #2563eb;
+      --tl-accent: var(--primary, #2563eb);
+      --tl-ok: var(--primary, #2563eb);
       --tl-warn: #d97706;
       --tl-crit: #dc2626;
       --tl-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
@@ -574,8 +574,8 @@
       --tl-border: rgba(148, 163, 184, 0.2);
       --tl-soft: rgba(255, 255, 255, 0.06);
       --tl-track: rgba(148, 163, 184, 0.26);
-      --tl-accent: #60a5fa;
-      --tl-ok: #3186ff;
+      --tl-accent: var(--primary, #60a5fa);
+      --tl-ok: var(--primary, #3186ff);
       --tl-warn: #f59e0b;
       --tl-crit: #f87171;
       --tl-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);

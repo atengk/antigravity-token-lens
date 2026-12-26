@@ -806,3 +806,121 @@ test('createOverviewController 接入 auxPaneCtrl 时严格单向唤醒并在 op
 
   ctrl.destroy();
 });
+
+test('当欢迎页挂载容器被宿主限宽且底部输入框悬浮重叠时自动拓宽、计算底部避让并在卸载时还原', () => {
+  const ov = loadOverviewModule();
+  const body = createFakeElement('body');
+  const injectedStyles = [];
+  const head = {
+    children: injectedStyles,
+    appendChild(node) {
+      injectedStyles.push(node);
+      return node;
+    },
+  };
+
+  const chatPane = createFakeElement('main', { className: 'agy-home' });
+  chatPane.getBoundingClientRect = () => ({ top: 46, bottom: 1032, left: 275, height: 986, width: 1637 });
+
+  const upperRegion = createFakeElement('div', { className: 'home-upper-region' });
+  upperRegion.getBoundingClientRect = () => ({ top: 46, bottom: 900, left: 275, height: 854, width: 1637 });
+
+  const narrowUpper = createFakeElement('div', { className: 'home-narrow-wrap' });
+  let upperWidth = 560;
+  narrowUpper.getBoundingClientRect = () => ({ top: 46, bottom: 900, left: 814, height: 854, width: upperWidth });
+  const greeting = createFakeElement('div', { attrs: { 'data-testid': 'home-greeting' } });
+  greeting.style.display = 'flex';
+  greeting.getBoundingClientRect = () => ({ top: 200, bottom: 720, left: 820, height: 520, width: 540 });
+  const greetingMark = createFakeElement('div', { className: 'home-greeting-mark' });
+  greetingMark.style.display = 'block';
+  greetingMark.getBoundingClientRect = () => ({ top: 200, bottom: 244, left: 1060, height: 44, width: 44 });
+  const greetingTitle = createFakeElement('h1', { className: 'home-greeting-title', text: 'Good afternoon' });
+  greetingTitle.style.display = 'block';
+  greetingTitle.getBoundingClientRect = () => ({ top: 256, bottom: 296, left: 900, height: 40, width: 380 });
+  greeting.append(greetingMark, greetingTitle);
+  narrowUpper.appendChild(greeting);
+  upperRegion.appendChild(narrowUpper);
+
+  const composerDock = createFakeElement('div', { className: 'composer-dock' });
+  composerDock.getBoundingClientRect = () => ({ top: 878, bottom: 1008, left: 710, height: 130, width: 768 });
+  const composerRoot = createFakeElement('div', { className: 'composer-inner' });
+  composerRoot.getBoundingClientRect = () => ({ top: 880, bottom: 1004, left: 712, height: 124, width: 764 });
+  composerRoot.appendChild(createFakeElement('textarea'));
+  composerDock.appendChild(composerRoot);
+
+  chatPane.append(upperRegion, composerDock);
+  body.appendChild(chatPane);
+
+  const doc = {
+    body,
+    head,
+    documentElement: body,
+    getElementById: (id) => injectedStyles.find((s) => s.id === id) || null,
+    createElement: (tag) => createFakeElement(tag),
+    createElementNS: (_ns, tag) => createFakeElement(tag),
+    contains: (node) => body.contains(node),
+  };
+  const win = {
+    innerHeight: 1032,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    getComputedStyle: (el) => ({ maxWidth: el === narrowUpper ? '560px' : 'none' }),
+  };
+
+  const ctrl = ov.createOverviewController({
+    doc,
+    win,
+    detectTheme: () => 'light',
+    formatCountdown: () => '3h',
+    onQueryChange: () => {},
+  });
+
+  const payload = {
+    state: {
+      ok: true,
+      hasConversation: false,
+      composerModel: 'Gemini Helium Extra High',
+      quota: { available: false, groups: [] },
+      overview: {
+        preChatContext: { modelDisplay: 'Gemini Helium Extra High', maxText: null, maxSource: 'unknown' },
+        watchdog: { enabled: true, running: true, lsHealthy: true, activeIncidents: [] },
+        runningOthers: { count: 0, titles: [] },
+        usage: { period: 'day', seriesPeriod: 'day', selectedKey: '2026-12-26', selected: { totalText: '0', turns: 0 }, series: [], byModel: [] },
+      },
+    },
+    prefs: { lang: 'zh-CN', inlineStatus: { enabled: true, showEmptyOverview: true } },
+    failCount: 0,
+    composerRoot,
+  };
+
+  assert.equal(ctrl.sync(payload), true);
+  // upperRegion 充当实际挂点（bottom=900 与输入框 878 重叠 22px -> 避让 50px），narrowUpper 作为被隐藏窄容器的父层也需被解除限宽
+  assert.equal(upperRegion.getAttribute('data-tl-upper-zone'), '1');
+  assert.equal(upperRegion.style.getPropertyValue('--tl-ov-pad-bottom'), '50px');
+  assert.equal(narrowUpper.getAttribute('data-tl-ov-widen'), null);
+
+  // 模拟更贴近真实新版的嵌套：upperRegion 自身被 max-width: 560px 限宽
+  win.getComputedStyle = (el) => ({ maxWidth: el === upperRegion ? '560px' : 'none' });
+  assert.equal(ctrl.sync(payload), true);
+  assert.equal(upperRegion.getAttribute('data-tl-ov-widen'), '1');
+
+  // 模拟宿主拓宽后二次 sync 不应撤回 data-tl-ov-widen 引发震荡
+  upperWidth = 1637;
+  win.getComputedStyle = () => ({ maxWidth: 'none' });
+  assert.equal(ctrl.sync(payload), true);
+  assert.equal(upperRegion.getAttribute('data-tl-ov-widen'), '1');
+
+  // 检查宿主 CSS 安全居中与选中卡片竖向指示条
+  const hostStyle = injectedStyles[0];
+  assert.ok(hostStyle.textContent.includes('data-tl-ov-widen="1"'));
+  assert.ok(hostStyle.textContent.includes('safe flex-end'));
+  const mountedHost = upperRegion.children.find((c) => c.id === ov.OVERVIEW_HOST_ID);
+  const shadowCss = mountedHost.shadowRoot.children[0].textContent;
+  assert.equal(/\.ov-qgroup\.is-selected\s*\{[^}]*border-left/i.test(shadowCss), false);
+  assert.ok(shadowCss.includes('.ov-qgroup.is-selected::before'));
+
+  ctrl.destroy();
+  assert.equal(upperRegion.getAttribute('data-tl-ov-widen'), null);
+  assert.equal(upperRegion.getAttribute('data-tl-upper-zone'), null);
+  assert.equal(upperRegion.style.getPropertyValue('--tl-ov-pad-bottom'), '');
+});
