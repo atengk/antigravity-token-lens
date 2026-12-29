@@ -201,6 +201,7 @@ function matchesSimpleSelector(el, sel) {
     if (p === '[role="button"]') return el.getAttribute('role') === 'button';
     if (p === '[contenteditable="true"]') return el.getAttribute('contenteditable') === 'true';
     if (p === '[data-message-id]') return el.getAttribute('data-message-id') !== null;
+    if (p === '[data-testid="home-greeting"]') return el.getAttribute('data-testid') === 'home-greeting';
     if (p.includes('data-message-id') && el.getAttribute('data-message-id') !== null) return true;
     if (p.includes('welcome') && /welcome/i.test(`${el.className} ${el.getAttribute('data-testid') || ''}`)) return true;
     return false;
@@ -927,7 +928,7 @@ test('当欢迎页挂载容器被宿主限宽且底部输入框悬浮重叠时�
   const hostStyle = injectedStyles[0];
   assert.ok(hostStyle.textContent.includes('data-tl-ov-widen="1"'));
   assert.ok(hostStyle.textContent.includes('justify-content: flex-start !important'));
-  assert.ok(hostStyle.textContent.includes('max-height: 84px !important'));
+  assert.ok(hostStyle.textContent.includes('max-height: 72px !important'));
   assert.ok(hostStyle.textContent.includes('flex: 1.6 1 0 !important'));
   assert.equal(hostStyle.textContent.includes('safe flex-end'), false);
   const mountedHost = upperRegion.children.find((c) => c.id === ov.OVERVIEW_HOST_ID);
@@ -1053,7 +1054,7 @@ test('当欢迎节点位于宿主自带 overflow-y:auto 的独立上方滚动区
   assert.ok(css.includes('[data-tl-ov-spacer="1"] { display: none !important; }'));
   assert.ok(css.includes('[data-tl-ov-scroller="1"]::before'));
   assert.ok(css.includes('[data-tl-ov-scroller="1"]::after'));
-  assert.ok(css.includes('max-height: 84px !important'));
+  assert.ok(css.includes('max-height: 72px !important'));
   assert.ok(css.includes('[data-tl-ov-flow="1"]'));
   assert.ok(css.includes('flex-shrink: 0 !important'));
   assert.ok(css.includes('overflow-y: visible !important'));
@@ -1064,4 +1065,158 @@ test('当欢迎节点位于宿主自带 overflow-y:auto 的独立上方滚动区
   assert.equal(greeting.getAttribute('data-tl-upper-zone'), null);
   assert.equal(hostScroller.getAttribute('data-tl-ov-scroller'), null);
   assert.equal(spacer.getAttribute('data-tl-ov-spacer'), null);
+});
+
+test('冷启动水合期绝不误隐藏 flex-1 外层滚动区，紧凑欢迎区就绪后贴邻底栏仍正常启用偏上光学居中', () => {
+  const ov = loadOverviewModule();
+  const body = createFakeElement('body');
+  const injectedStyles = [];
+  const head = {
+    children: injectedStyles,
+    appendChild(node) {
+      injectedStyles.push(node);
+      return node;
+    },
+  };
+
+  const agyHome = createFakeElement('div', { className: 'agy-home' });
+  agyHome.getBoundingClientRect = () => ({ top: 46, bottom: 1024, left: 275, height: 978, width: 1637 });
+  const outerCol = createFakeElement('div', { className: 'w-full h-full flex flex-col items-center overflow-hidden' });
+  outerCol.getBoundingClientRect = () => ({ top: 46, bottom: 1024, left: 275, height: 978, width: 1637 });
+
+  const hostScroller = createFakeElement('div', { className: 'w-full flex-1 min-h-0 overflow-y-auto flex flex-col items-center' });
+  hostScroller.style.display = 'flex';
+  // 与下方 composerDock 精确在 y=882 贴邻（无悬浮重叠）
+  hostScroller.getBoundingClientRect = () => ({ top: 46, bottom: 882, left: 275, height: 836, width: 1637 });
+  const spacer = createFakeElement('div', { className: 'shrink min-h-0 -mb-6' });
+  spacer.getBoundingClientRect = () => ({ top: 70, bottom: 312, left: 1094, height: 242, width: 0 });
+  hostScroller.appendChild(spacer);
+
+  const composerDock = createFakeElement('div', { className: 'z-[1] shrink-0 w-full flex flex-col items-center' });
+  composerDock.getBoundingClientRect = () => ({ top: 882, bottom: 1024, left: 275, height: 142, width: 1637 });
+  const composerRoot = createFakeElement('div', { className: 'surface-composer' });
+  composerRoot.getBoundingClientRect = () => ({ top: 882, bottom: 1000, left: 710, height: 118, width: 768 });
+  composerRoot.appendChild(createFakeElement('textarea'));
+  composerDock.appendChild(composerRoot);
+
+  outerCol.append(hostScroller, composerDock);
+  agyHome.appendChild(outerCol);
+  body.appendChild(agyHome);
+
+  const doc = {
+    body,
+    head,
+    documentElement: body,
+    getElementById: (id) => injectedStyles.find((s) => s.id === id) || null,
+    createElement: (tag) => createFakeElement(tag),
+    createElementNS: (_ns, tag) => createFakeElement(tag),
+    contains: (node) => body.contains(node),
+  };
+  const win = {
+    innerHeight: 1032,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    getComputedStyle: (el) => ({
+      maxWidth: 'none',
+      overflowY: el === hostScroller ? 'auto' : 'visible',
+      flexGrow: el === hostScroller ? '1' : '0',
+    }),
+  };
+
+  const ctrl = ov.createOverviewController({
+    doc,
+    win,
+    detectTheme: () => 'light',
+    formatCountdown: () => '3h',
+    onQueryChange: () => {},
+  });
+
+  const payload = {
+    state: {
+      ok: true,
+      hasConversation: false,
+      composerModel: 'Gemini Neon Extra High',
+      quota: { available: false, groups: [] },
+      overview: {
+        preChatContext: { modelDisplay: 'Gemini Neon Extra High', maxText: '512.0K', maxSource: 'reference' },
+        watchdog: { enabled: true, running: true, lsHealthy: true, activeIncidents: [] },
+        runningOthers: { count: 0, titles: [] },
+        usage: { period: 'day', seriesPeriod: 'day', selectedKey: '2026-12-29', selected: { totalText: '0', turns: 0 }, series: [], byModel: [] },
+      },
+    },
+    prefs: { lang: 'zh-CN', inlineStatus: { enabled: true, showEmptyOverview: true } },
+    failCount: 0,
+    composerRoot,
+  };
+
+  // 1) 冷启动帧：home-greeting 尚未挂载，严禁把外层 flex-1 hostScroller 当作欢迎节点隐藏
+  assert.equal(ov.findEmptyWelcomeTarget(doc, composerRoot, win), null);
+  assert.equal(ctrl.sync(payload), false);
+  assert.equal(hostScroller.style.getPropertyValue('display'), 'flex');
+  assert.equal(hostScroller.getAttribute('data-tl-hidden-welcome'), null);
+
+  // 2) 水合完成帧：紧凑型 [data-testid="home-greeting"]（高 120px）挂入 hostScroller
+  const greeting = createFakeElement('div', { attrs: { 'data-testid': 'home-greeting' } });
+  greeting.style.display = 'flex';
+  greeting.getBoundingClientRect = () => ({ top: 312, bottom: 432, left: 720, height: 120, width: 480 });
+  const titleEl = createFakeElement('h1', { className: 'home-greeting-title', text: 'Good afternoon' });
+  titleEl.getBoundingClientRect = () => ({ top: 380, bottom: 420, left: 760, height: 40, width: 380 });
+  greeting.appendChild(titleEl);
+  hostScroller.appendChild(greeting);
+
+  // 即使窗口初始较矮（hostScroller 高仅 280px < 0.45*winHeight），promoteWelcomeWrapper 也不得向上吞入 hostScroller
+  hostScroller.getBoundingClientRect = () => ({ top: 46, bottom: 326, left: 275, height: 280, width: 1637 });
+  greeting.getBoundingClientRect = () => ({ top: 140, bottom: 260, left: 720, height: 120, width: 480 });
+  composerDock.getBoundingClientRect = () => ({ top: 326, bottom: 468, left: 275, height: 142, width: 1637 });
+  assert.equal(ov.findEmptyWelcomeTarget(doc, composerRoot, win), greeting);
+
+  // 恢复常规窗口高度（hostScroller.bottom === composerDock.top === 882），挂载后 hostScroller 保持可见并启用 data-tl-ov-scroller
+  hostScroller.getBoundingClientRect = () => ({ top: 46, bottom: 882, left: 275, height: 836, width: 1637 });
+  greeting.getBoundingClientRect = () => ({ top: 312, bottom: 432, left: 720, height: 120, width: 480 });
+  composerDock.getBoundingClientRect = () => ({ top: 882, bottom: 1024, left: 275, height: 142, width: 1637 });
+  assert.equal(ctrl.sync(payload), true);
+  assert.equal(hostScroller.style.getPropertyValue('display'), 'flex');
+  assert.equal(hostScroller.getAttribute('data-tl-hidden-welcome'), null);
+  assert.equal(hostScroller.getAttribute('data-tl-ov-scroller'), '1');
+  assert.equal(spacer.getAttribute('data-tl-ov-spacer'), '1');
+  assert.equal(spacer.getAttribute('data-tl-hidden-welcome'), null);
+  assert.equal(greeting.getAttribute('data-tl-hidden-welcome'), '1');
+  assert.ok(hostScroller.children.some((c) => c.id === ov.OVERVIEW_HOST_ID));
+
+  ctrl.destroy();
+  assert.equal(hostScroller.getAttribute('data-tl-ov-scroller'), null);
+  assert.equal(spacer.getAttribute('data-tl-ov-spacer'), null);
+  assert.equal(greeting.style.getPropertyValue('display'), 'flex');
+});
+
+test('collectSiblingWelcomeNodes 不隐藏纯空白布局占位 spacer，仅收集承载文案或 Logo 媒体的欢迎兄弟', () => {
+  const ov = loadOverviewModule();
+  const body = createFakeElement('body');
+  const sharedCol = createFakeElement('div', { className: 'centered-col' });
+  sharedCol.getBoundingClientRect = () => ({ top: 46, bottom: 1024, left: 275, height: 978, width: 1637 });
+
+  const topSpacer = createFakeElement('div', { className: 'top-spacer' });
+  topSpacer.getBoundingClientRect = () => ({ top: 46, bottom: 260, left: 275, height: 214, width: 1637 });
+  const logoNode = createFakeElement('div', { className: 'brand-logo' });
+  logoNode.getBoundingClientRect = () => ({ top: 260, bottom: 304, left: 1060, height: 44, width: 44 });
+  logoNode.appendChild(createFakeElement('svg'));
+  const greeting = createFakeElement('div', { attrs: { 'data-testid': 'home-greeting' }, text: 'Good afternoon' });
+  greeting.getBoundingClientRect = () => ({ top: 312, bottom: 352, left: 820, height: 40, width: 480 });
+  const composerDock = createFakeElement('div', { className: 'composer-dock' });
+  composerDock.getBoundingClientRect = () => ({ top: 380, bottom: 520, left: 710, height: 140, width: 768 });
+  const composerRoot = createFakeElement('div');
+  composerRoot.appendChild(createFakeElement('textarea'));
+  composerDock.appendChild(composerRoot);
+  const bottomSpacer = createFakeElement('div', { className: 'bottom-spacer' });
+  bottomSpacer.getBoundingClientRect = () => ({ top: 520, bottom: 1024, left: 275, height: 504, width: 1637 });
+
+  sharedCol.append(topSpacer, logoNode, greeting, composerDock, bottomSpacer);
+  body.appendChild(sharedCol);
+
+  const doc = { body, documentElement: body, contains: (n) => body.contains(n) };
+  const siblings = ov.collectSiblingWelcomeNodes(greeting, composerRoot, doc, { innerHeight: 1032 });
+  assert.equal(siblings.includes(greeting), true);
+  assert.equal(siblings.includes(logoNode), true);
+  assert.equal(siblings.includes(topSpacer), false);
+  assert.equal(siblings.includes(bottomSpacer), false);
 });

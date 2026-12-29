@@ -12,7 +12,7 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-12-29-01';
+  const SCRIPT_VERSION = '2026-12-29-02';
   const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
   const PREHIDE_FAILSAFE_MS = 1600;
   const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';

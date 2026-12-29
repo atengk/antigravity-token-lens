@@ -184,6 +184,24 @@
     return false;
   }
 
+  function isScrollOrFlexGrowContainer(el, win) {
+    if (!el) return false;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (/\b(?:flex-1|flex-auto|grow|overflow-y-auto|overflow-y-scroll)\b/.test(cls)) {
+      return true;
+    }
+    try {
+      const cs = win?.getComputedStyle?.(el);
+      if (cs) {
+        if (cs.overflowY === 'auto' || cs.overflowY === 'scroll') return true;
+        if (Number(cs.flexGrow) > 0) return true;
+      }
+    } catch {
+      // 忽略轻量 mock window
+    }
+    return false;
+  }
+
   function isSafeWelcomeCandidate(el, composerDock, chatPane) {
     if (!el || el === chatPane || el === composerDock) return false;
     if (el.contains?.(composerDock) || composerDock?.contains?.(el)) return false;
@@ -339,10 +357,17 @@
       return r.height < 56 && r.top < 72 && (Boolean(el.querySelector?.(INTERACTIVE_SELECTOR)) || r.width >= 320);
     };
 
+    const activeWin = win || root;
     const isWideFullPaneWrapper = (el) => {
       const r = getRectSafe(el);
       if (!r) return false;
       return r.height >= winHeight * 0.45 && (!chatRect || r.width >= Math.min(780, chatRect.width * 0.85));
+    };
+
+    const isStructuralLayoutContainer = (el) => {
+      if (!el || el === chatPane) return true;
+      if (isWideFullPaneWrapper(el)) return true;
+      return isScrollOrFlexGrowContainer(el, activeWin);
     };
 
     const promoteWelcomeWrapper = (seed) => {
@@ -351,13 +376,14 @@
         const parent = node.parentElement;
         if (!isSafeWelcomeCandidate(parent, composerDock, chatPane)) break;
         if (!isStrictlyAboveComposer(parent)) break;
-        if (isWideFullPaneWrapper(parent)) break;
+        if (isStructuralLayoutContainer(parent)) break;
         const pText = String(parent.textContent || '').replace(/\s+/g, ' ').trim();
         if (pText.length > 240) break;
         node = parent;
       }
       if (!isSafeWelcomeCandidate(node, composerDock, chatPane)) return null;
       if (!isStrictlyAboveComposer(node)) return null;
+      if (isStructuralLayoutContainer(node)) return null;
       return node;
     };
 
@@ -371,7 +397,7 @@
       (nativeGreeting.getAttribute?.('data-tl-hidden-welcome') === '1' || isElementVisible(nativeGreeting)) &&
       isSafeWelcomeCandidate(nativeGreeting, composerDock, chatPane) &&
       isStrictlyAboveComposer(nativeGreeting) &&
-      !isWideFullPaneWrapper(nativeGreeting)
+      !isStructuralLayoutContainer(nativeGreeting)
     ) {
       const promoted = promoteWelcomeWrapper(nativeGreeting) || nativeGreeting;
       root.__tokenLensOverviewDebug = { reason: 'matched_home_greeting', tag: promoted.tagName };
@@ -401,7 +427,7 @@
             isElementVisible(el) &&
             isSafeWelcomeCandidate(el, composerDock, chatPane) &&
             isStrictlyAboveComposer(el) &&
-            !isWideFullPaneWrapper(el),
+            !isStructuralLayoutContainer(el),
         )
         .reverse();
 
@@ -416,7 +442,13 @@
           }
         }
       }
-      if (isSafeWelcomeCandidate(zone, composerDock, chatPane)) {
+      // 严禁在冷启动水合期将外层 flex-1 / 滚动区或空容器当作欢迎节点隐藏，以免破坏底部输入框撑底结构
+      const zoneText = String(zone.textContent || '').replace(/\s+/g, ' ').trim();
+      if (
+        !isStructuralLayoutContainer(zone) &&
+        isSafeWelcomeCandidate(zone, composerDock, chatPane) &&
+        (hasLogoMedia(zone, hasLayoutMetrics) || zoneText.length >= 2)
+      ) {
         root.__tokenLensOverviewDebug = { reason: 'matched_zone', tag: zone.tagName };
         return zone;
       }
@@ -429,7 +461,7 @@
         !isSafeWelcomeCandidate(el, composerDock, chatPane) ||
         !isElementVisible(el) ||
         !isStrictlyAboveComposer(el) ||
-        isWideFullPaneWrapper(el)
+        isStructuralLayoutContainer(el)
       ) {
         continue;
       }
@@ -480,7 +512,8 @@
       if (composerDock && (sib === composerDock || sib.contains?.(composerDock) || composerDock.contains?.(sib))) continue;
       // 保留已由本插件打标隐藏的兄弟（如分离 Logo），防止下一轮轮询因 display:none 被踢出导致显隐震荡
       const alreadyHiddenByUs = sib.getAttribute?.('data-tl-hidden-welcome') === '1';
-      if ((!alreadyHiddenByUs && !isElementVisible(sib)) || isExcludedNode(sib)) continue;
+      if ((!alreadyHiddenByUs && !isElementVisible(sib)) || isExcludedNode(sib) || isInteractiveSelf(sib)) continue;
+      if (isScrollOrFlexGrowContainer(sib, win || root)) continue;
       if (sib.querySelector?.(INTERACTIVE_SELECTOR) || sib.querySelector?.(ACTIVE_MSG_SELECTOR) || sib.querySelector?.('pre')) {
         continue;
       }
@@ -491,7 +524,8 @@
         if (r.height > Math.max(320, winHeight * 0.42)) continue;
       }
       const txt = String(sib.textContent || '').replace(/\s+/g, ' ').trim();
-      if (txt.length <= 160) {
+      // 仅隐藏真正承载问候文案或 Logo 媒体的兄弟节点，避免误藏布局用空白占位 spacer
+      if (txt.length <= 160 && (txt.length > 0 || hasLogoMedia(sib, false))) {
         out.push(sib);
       }
     }
@@ -510,10 +544,10 @@
     html[data-tl-home-overview="1"] [data-tl-ov-widen="1"] { width: 100% !important; max-width: none !important; min-width: 0 !important; align-self: stretch !important; box-sizing: border-box !important; }
     html[data-tl-home-overview="1"] [data-tl-ov-spacer="1"] { display: none !important; }
     html[data-tl-home-overview="1"] [data-tl-ov-scroller="1"] { justify-content: flex-start !important; padding-top: 24px !important; padding-bottom: 24px !important; box-sizing: border-box !important; }
-    html[data-tl-home-overview="1"] [data-tl-ov-scroller="1"]::before { content: "" !important; display: block !important; flex: 1 1 0 !important; max-height: 84px !important; min-height: 0 !important; pointer-events: none !important; }
+    html[data-tl-home-overview="1"] [data-tl-ov-scroller="1"]::before { content: "" !important; display: block !important; flex: 1 1 0 !important; max-height: 72px !important; min-height: 0 !important; pointer-events: none !important; }
     html[data-tl-home-overview="1"] [data-tl-ov-scroller="1"]::after { content: "" !important; display: block !important; flex: 1.6 1 0 !important; min-height: 0 !important; pointer-events: none !important; }
     html[data-tl-home-overview="1"] [data-tl-upper-zone="1"] { justify-content: flex-start !important; min-height: 0 !important; overflow-y: auto !important; padding-top: 24px !important; padding-bottom: var(--tl-ov-pad-bottom, 24px) !important; box-sizing: border-box !important; }
-    html[data-tl-home-overview="1"] [data-tl-upper-zone="1"]:not([data-tl-ov-flow="1"])::before { content: "" !important; display: block !important; flex: 1 1 0 !important; max-height: 84px !important; min-height: 0 !important; pointer-events: none !important; }
+    html[data-tl-home-overview="1"] [data-tl-upper-zone="1"]:not([data-tl-ov-flow="1"])::before { content: "" !important; display: block !important; flex: 1 1 0 !important; max-height: 72px !important; min-height: 0 !important; pointer-events: none !important; }
     html[data-tl-home-overview="1"] [data-tl-upper-zone="1"]:not([data-tl-ov-flow="1"])::after { content: "" !important; display: block !important; flex: 1.6 1 0 !important; min-height: 0 !important; pointer-events: none !important; }
     html[data-tl-home-overview="1"] [data-tl-upper-zone="1"][data-tl-ov-flow="1"] { flex-shrink: 0 !important; min-height: auto !important; overflow: visible !important; overflow-y: visible !important; margin-top: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; }
     html[data-tl-home-overview="1"] [data-tl-ov-flow="1"] > #tl-empty-overview-host { margin-bottom: 0 !important; }
@@ -1158,13 +1192,16 @@
       widenedEls = [];
     };
 
-    const clearHostScrollerAndSpacers = () => {
+    const clearHostScroller = () => {
       try {
         hostScrollerEl?.removeAttribute?.('data-tl-ov-scroller');
       } catch {
         // 忽略已卸载节点
       }
       hostScrollerEl = null;
+    };
+
+    const clearHiddenSpacers = () => {
       for (const node of hiddenSpacers) {
         try {
           node.removeAttribute?.('data-tl-ov-spacer');
@@ -1175,6 +1212,11 @@
       hiddenSpacers = [];
     };
 
+    const clearHostScrollerAndSpacers = () => {
+      clearHostScroller();
+      clearHiddenSpacers();
+    };
+
     const isEmptySpacerSibling = (sib, excludeEl, composerDock) => {
       if (!sib || sib === excludeEl || sib.id === OVERVIEW_HOST_ID) return false;
       if (sib.getAttribute?.('data-tl-hidden-welcome') === '1') return false;
@@ -1183,6 +1225,8 @@
         return false;
       }
       if (isExcludedNode(sib) || isInteractiveSelf(sib)) return false;
+      const role = String(sib.getAttribute?.('role') || '').toLowerCase();
+      if (sib.getAttribute?.('aria-live') || role === 'status' || role === 'alert') return false;
       const tag = String(sib.tagName || '').toUpperCase();
       if (/^(?:SVG|IMG|CANVAS|VIDEO|IFRAME)$/.test(tag)) return false;
       if (
@@ -1195,22 +1239,14 @@
       return String(sib.textContent || '').trim() === '';
     };
 
-    const syncHostScrollerAndSpacers = (scroller, excludeEl, composerDock) => {
-      if (!scroller) {
-        clearHostScrollerAndSpacers();
+    const syncEmptySpacers = (container, excludeEl, composerDock) => {
+      if (!container) {
+        clearHiddenSpacers();
         return;
       }
-      if (hostScrollerEl && hostScrollerEl !== scroller) {
-        clearHostScrollerAndSpacers();
-      }
-      if (scroller.getAttribute?.('data-tl-ov-scroller') !== '1') {
-        scroller.setAttribute?.('data-tl-ov-scroller', '1');
-      }
-      hostScrollerEl = scroller;
-
       const prevSet = new Set(hiddenSpacers);
       const nextSpacers = [];
-      for (const sib of scroller.children || []) {
+      for (const sib of container.children || []) {
         const alreadyMarked = prevSet.has(sib) || sib.getAttribute?.('data-tl-ov-spacer') === '1';
         if (alreadyMarked || isEmptySpacerSibling(sib, excludeEl, composerDock)) {
           nextSpacers.push(sib);
@@ -1228,6 +1264,21 @@
         }
       }
       hiddenSpacers = nextSpacers;
+    };
+
+    const syncHostScrollerAndSpacers = (scroller, excludeEl, composerDock) => {
+      if (!scroller) {
+        clearHostScrollerAndSpacers();
+        return;
+      }
+      if (hostScrollerEl && hostScrollerEl !== scroller) {
+        clearHostScroller();
+      }
+      if (scroller.getAttribute?.('data-tl-ov-scroller') !== '1') {
+        scroller.setAttribute?.('data-tl-ov-scroller', '1');
+      }
+      hostScrollerEl = scroller;
+      syncEmptySpacers(scroller, excludeEl, composerDock);
     };
 
     const syncWidenedAndClearance = (mountParent, composerDock, chatPane, targetW, isHostOwnScroller = false) => {
@@ -1275,7 +1326,8 @@
       if (upperZoneEl) {
         const uRect = getRectSafe(upperZoneEl);
         const cRect = getRectSafe(composerDock);
-        const hasOverlap = Boolean(uRect && cRect && uRect.bottom > cRect.top - 16);
+        // 仅当上方区域底边真实压入底部输入框上方（> 4px）时视为悬浮重叠，避免将紧邻 Flex 兄弟误判为重叠
+        const hasOverlap = Boolean(uRect && cRect && uRect.bottom > cRect.top + 4);
         const hostScroller = upperZoneEl.parentElement;
         const hostScrollerCs = (() => {
           try {
@@ -1302,7 +1354,8 @@
           syncHostScrollerAndSpacers(hostScroller, upperZoneEl, composerDock);
         } else {
           upperZoneEl.removeAttribute?.('data-tl-ov-flow');
-          clearHostScrollerAndSpacers();
+          clearHostScroller();
+          syncEmptySpacers(upperZoneEl, hostEl, composerDock);
           // 若宿主将输入框绝对/悬浮定位叠加在欢迎区下方，按实测重叠高度留出底部安全间距
           if (hasOverlap) {
             const padBottom = Math.round(Math.max(32, uRect.bottom - cRect.top + 28));
@@ -1314,7 +1367,7 @@
       } else if (isHostOwnScroller && mountParent && (!composerDock || !mountParent.contains?.(composerDock))) {
         const mRect = getRectSafe(mountParent);
         const cRect = getRectSafe(composerDock);
-        const hasOverlap = Boolean(mRect && cRect && mRect.bottom > cRect.top - 16);
+        const hasOverlap = Boolean(mRect && cRect && mRect.bottom > cRect.top + 4);
         if (!hasOverlap) {
           syncHostScrollerAndSpacers(mountParent, hostEl, composerDock);
         } else {
@@ -1343,10 +1396,11 @@
     };
 
     const ensureMounted = (composerRoot) => {
-      const primaryEl =
-        hiddenWelcomes[0]?.el && doc.contains(hiddenWelcomes[0].el)
-          ? hiddenWelcomes[0].el
-          : findEmptyWelcomeTarget(doc, composerRoot, win);
+      const cachedPrimary = hiddenWelcomes[0]?.el || null;
+      const canReuseCached = Boolean(
+        cachedPrimary && doc.contains(cachedPrimary) && !isScrollOrFlexGrowContainer(cachedPrimary, win || root),
+      );
+      const primaryEl = canReuseCached ? cachedPrimary : findEmptyWelcomeTarget(doc, composerRoot, win);
       if (!primaryEl || !primaryEl.parentElement) {
         unmount();
         return false;
