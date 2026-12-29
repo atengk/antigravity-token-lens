@@ -90,8 +90,8 @@ test('computeCollapseFlags 严格按“上下文 > 配额数字 > 配额刷新�
   const helpers = loadInlineHelpers();
   const allOn = { showRate: true, showUsage: true, showContext: true, showQuota: true, showQuotaResetBar: true };
 
-  // 宽屏全部显示
-  assert.deepEqual({ ...helpers.computeCollapseFlags(640, allOn) }, {
+  // 宽屏及中等偏宽（420px）全部显示
+  assert.deepEqual({ ...helpers.computeCollapseFlags(420, allOn) }, {
     rate: true,
     usage: true,
     context: true,
@@ -100,8 +100,8 @@ test('computeCollapseFlags 严格按“上下文 > 配额数字 > 配额刷新�
     compactQuota: false,
   });
 
-  // 中等宽度先折叠速率
-  assert.deepEqual({ ...helpers.computeCollapseFlags(440, allOn) }, {
+  // 中等宽度（<400）先折叠速率
+  assert.deepEqual({ ...helpers.computeCollapseFlags(360, allOn) }, {
     rate: false,
     usage: true,
     context: true,
@@ -110,8 +110,8 @@ test('computeCollapseFlags 严格按“上下文 > 配额数字 > 配额刷新�
     compactQuota: false,
   });
 
-  // 较窄再折叠配额倒计时进度条与会话/今日用量
-  assert.deepEqual({ ...helpers.computeCollapseFlags(360, allOn) }, {
+  // 较窄（<330）再折叠配额倒计时进度环与会话/今日用量
+  assert.deepEqual({ ...helpers.computeCollapseFlags(300, allOn) }, {
     rate: false,
     usage: false,
     context: true,
@@ -120,8 +120,8 @@ test('computeCollapseFlags 严格按“上下文 > 配额数字 > 配额刷新�
     compactQuota: false,
   });
 
-  // 极窄保留上下文 + 缩写配额
-  assert.deepEqual({ ...helpers.computeCollapseFlags(280, allOn) }, {
+  // 极窄（<270）保留上下文 + 缩写配额
+  assert.deepEqual({ ...helpers.computeCollapseFlags(240, allOn) }, {
     rate: false,
     usage: false,
     context: true,
@@ -820,12 +820,26 @@ test('mountRuntime 在切换保活隐藏会话与后端短暂返回 ok:false 时
     assert.ok(Math.abs(Number(qringFill.getAttribute('stroke-dashoffset')) - expectedOffset) <= 0.15);
     const quotaSeg = hostA.shadowRoot.querySelectorAll('.tl-seg').find((s) => s.title && s.title.includes('后重置'));
     assert.ok(quotaSeg && !quotaSeg.title.includes('undefined'));
-    // 上下文区段改为“上下文 + 环形”且移除行内百分比，精确百分比移至悬停提示
-    const ctxSeg = hostA.shadowRoot.querySelectorAll('.tl-seg').find((s) => s.querySelector('.ring'));
+    // 精简内嵌栏去掉静态前缀，上下文正常水位仅呈现微进度条并将精确占比放入悬停提示
+    const pillText = hostA.shadowRoot.querySelector('.tl-pill').textContent;
+    assert.equal(pillText.includes('累计'), false);
+    assert.equal(pillText.includes('上下文'), false);
+    assert.equal(pillText.includes('配额'), false);
+    assert.ok(pillText.includes('120.0tok/s'));
+    assert.ok(pillText.includes('12万/50万'));
+    // 单桶场景保留 5h 短标区分窗口
+    assert.ok(pillText.includes('5h90%'));
+    const rateSeg = hostA.shadowRoot.querySelectorAll('.tl-seg').find((s) => s.textContent.includes('tok/s'));
+    assert.ok(rateSeg && rateSeg.title.includes('120.0 tok/s'));
+    const usageSeg = hostA.shadowRoot.querySelectorAll('.tl-seg').find((s) => s.textContent === '12万/50万');
+    assert.ok(usageSeg && usageSeg.title.includes('会话累计总计') && usageSeg.title.includes('今日全量总计'));
+    const ctxSeg = hostA.shadowRoot.querySelectorAll('.tl-seg').find((s) => s.querySelector('.tl-ctx-bar'));
     assert.ok(ctxSeg);
-    assert.equal(ctxSeg.textContent, '上下文');
+    assert.equal(ctxSeg.textContent, '');
     assert.ok(ctxSeg.title.includes('45%'));
-    assert.equal(hostA.shadowRoot.querySelector('.tl-pill').textContent.includes('45%'), false);
+    assert.equal(pillText.includes('45%'), false);
+    const ctxFill = ctxSeg.querySelector('.tl-ctx-fill');
+    assert.ok(ctxFill && ctxFill.style.width === '45.0%');
 
     // 1. 模拟切到 tabB（tabA 仍保留在 DOM 中仅设为 display:none），并触发一次失败响应 -> host 必须迁移到 tabB 且不隐藏
     callMode = 'err';
@@ -866,4 +880,216 @@ test('inspectAuxPaneState 兼容新版顶栏 toggle-aux-sidebar 并继续屏蔽�
   const state = helpers.inspectAuxPaneState(doc, win, null);
   assert.equal(state.status, 'closed');
   assert.equal(state.expandBtn, toggleAuxBtn);
+});
+
+test('mountRuntime 在高水位点亮上下文百分比并在双桶与新对话态彻底去冗余字', async () => {
+  const code = readFileSync(SCRIPT_PATH, 'utf8');
+  const makeEl = (tagName, { id = '', attrs = {}, style = {}, children = [] } = {}) => {
+    const el = {
+      tagName: tagName.toUpperCase(),
+      nodeType: 1,
+      id,
+      className: '',
+      _text: '',
+      get textContent() {
+        return this.children.length === 0 ? this._text : this._text + this.children.map((c) => c.textContent).join('');
+      },
+      set textContent(v) {
+        this._text = String(v ?? '');
+        this.children = [];
+      },
+      children,
+      parentElement: null,
+      shadowRoot: null,
+      offsetParent: {},
+      clientWidth: 640,
+      style: { display: '', ...style },
+      _attrs: new Map(Object.entries(attrs)),
+      setAttribute(k, v) {
+        if (k === 'class') this.className = String(v);
+        this._attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return this._attrs.get(k) ?? null;
+      },
+      append(...nodes) {
+        for (const n of nodes) this.appendChild(n);
+      },
+      appendChild(node) {
+        node.parentElement = this;
+        this.children.push(node);
+        return node;
+      },
+      insertBefore(node, ref) {
+        node.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      },
+      attachShadow() {
+        const sr = makeEl('SHADOW-ROOT');
+        this.shadowRoot = sr;
+        return sr;
+      },
+      addEventListener() {},
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      getBoundingClientRect: () => ({ width: 640, height: 28 }),
+      getClientRects: () => [{ width: 640, height: 28 }],
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (match(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+    };
+    for (const c of children) c.parentElement = el;
+    return el;
+  };
+  const match = (el, sel) =>
+    sel.split(',').some((raw) => {
+      const s = raw.trim();
+      if (s.startsWith('.')) return String(el.className || '').split(/\s+/).includes(s.slice(1));
+      if (s === 'textarea') return el.tagName === 'TEXTAREA';
+      if (s === '[data-testid="model-selector-trigger"]') return el.getAttribute('data-testid') === 'model-selector-trigger';
+      if (s === '[data-testid="send-button"]') return el.getAttribute('data-testid') === 'send-button';
+      if (s === 'button') return el.tagName === 'BUTTON';
+      if (s === '[role="button"]') return el.getAttribute('role') === 'button';
+      return false;
+    });
+
+  const runCase = async (stateRes, width = 640) => {
+    const model = makeEl('BUTTON', { attrs: { 'data-testid': 'model-selector-trigger' } });
+    const send = makeEl('BUTTON', { attrs: { 'data-testid': 'send-button' } });
+    const toolbar = makeEl('DIV', { children: [model, send] });
+    toolbar.clientWidth = width;
+    toolbar.getBoundingClientRect = () => ({ width, height: 28 });
+    const input = makeEl('TEXTAREA');
+    const card = makeEl('DIV', { attrs: { 'data-cascade-id': '33333333-3333-4333-8333-333333333333' }, children: [input, toolbar] });
+    const body = makeEl('BODY', { children: [card] });
+    const doc = {
+      body,
+      documentElement: body,
+      readyState: 'complete',
+      visibilityState: 'visible',
+      activeElement: input,
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      contains: (node) => body.contains(node),
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      querySelector: (sel) => body.querySelector(sel),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const sandbox = {
+      globalThis: null,
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      URL,
+      URLSearchParams,
+      Date,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      JSON,
+      Promise,
+      Error,
+      document: doc,
+      location: { pathname: '/', hash: '', search: '' },
+      __tokenLensCall(raw) {
+        const req = JSON.parse(raw);
+        queueMicrotask(() => sandbox.__tokenLensResolve(req.reqId, stateRes));
+      },
+    };
+    sandbox.document.defaultView = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(code, sandbox, { filename: 'inline-composer.js' });
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      const host = toolbar.children.find((c) => c.id === 'tl-inline-composer-host');
+      return {
+        pillText: host.shadowRoot.querySelector('.tl-pill').textContent,
+        segs: host.shadowRoot.querySelectorAll('.tl-seg'),
+      };
+    } finally {
+      sandbox.__tokenLensInlineDestroy?.();
+    }
+  };
+
+  const basePrefs = {
+    lang: 'zh-CN',
+    inlineStatus: { enabled: true, showRate: true, showUsage: true, showContext: true, showQuota: true, showQuotaResetBar: true },
+  };
+  const twoBuckets = [
+    { window: '5h', remainingPct: 33, alertLevel: 'warn', resetsInSec: 3600 },
+    { window: 'weekly', remainingPct: 83, alertLevel: 'normal', resetsInSec: 2 * 86400 },
+  ];
+
+  // 1) 高水位对话态：微进度条附带高亮 78%，双桶配额去「配额」前缀紧排为 33%/83%
+  const warnView = await runCase({
+    ok: true,
+    hasConversation: true,
+    preferences: basePrefs,
+    metrics: { usedPercent: 78, alertLevel: 'warn', sessionText: '1,410万', latestRate: 259.3 },
+    usage: { dailyText: '3.99亿' },
+    quota: { available: true, buckets: twoBuckets },
+  });
+  assert.equal(warnView.pillText, '259.3tok/s·1,410万/3.99亿·78%·33%/83%');
+
+  // 2) 空白新对话态：去「今日」「配额」前缀，仅留 3.99亿 · 33%/83%，且补齐今日全量悬停提示
+  const emptyView = await runCase({
+    ok: true,
+    hasConversation: false,
+    preferences: basePrefs,
+    metrics: null,
+    usage: { dailyText: '3.99亿' },
+    quota: { available: true, buckets: twoBuckets },
+  });
+  assert.equal(emptyView.pillText, '3.99亿·33%/83%');
+  assert.equal(emptyView.segs[0].title, '今日全量总计: 3.99亿');
+
+  // 3) 极窄窗口（<270px）：折叠速率/用量/重置环，保留微进度条与 5h 单桶短标
+  const narrowView = await runCase(
+    {
+      ok: true,
+      hasConversation: true,
+      preferences: basePrefs,
+      metrics: { usedPercent: 32, alertLevel: 'normal', sessionText: '1,410万', latestRate: 259.3 },
+      usage: { dailyText: '3.99亿' },
+      quota: { available: true, buckets: twoBuckets },
+    },
+    240,
+  );
+  assert.equal(narrowView.pillText, '·5h33%');
 });

@@ -12,7 +12,7 @@
   const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
   const EXCLUDED_CHAIN_RE = /(?:inline-edit|inline-chat|quick-input-widget|xterm|monaco-editor\b[^"]*inline)/i;
   const HOST_ID = 'tl-inline-composer-host';
-  const SCRIPT_VERSION = '2026-12-26-02';
+  const SCRIPT_VERSION = '2026-12-29-01';
   const PREHIDE_FLAG_KEY = 'tl:ov_prehide';
   const PREHIDE_FAILSAFE_MS = 1600;
   const HOME_WELCOME_RE = '[data-testid="home-greeting"], .agy-home, .home-greeting-mark, .home-greeting-title';
@@ -25,10 +25,6 @@
 
   const I18N = {
     'zh-CN': {
-      usagePrefix: '累计',
-      dailyPrefix: '今日',
-      ctxPrefix: '上下文',
-      quotaPrefix: '配额',
       rateUnit: 'tok/s',
       win5h: '5h',
       winWeekly: '周',
@@ -57,10 +53,6 @@
       emptyConvHint: '当前为新对话，发送首条消息后展示上下文与速率',
     },
     en: {
-      usagePrefix: 'Tot',
-      dailyPrefix: 'Today',
-      ctxPrefix: 'Ctx',
-      quotaPrefix: 'Quota',
       rateUnit: 'tok/s',
       win5h: '5h',
       winWeekly: 'wk',
@@ -131,10 +123,10 @@
 
     const w = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 720;
     // 优先级：上下文 > 配额数字 > 配额刷新进度条 > 会话/今日用量 > 生成速率
-    const hideRate = w < 480;
-    const hideUsage = w < 390;
-    const hideResetBar = w < 390;
-    const compactQuota = w < 330;
+    const hideRate = w < 400;
+    const hideUsage = w < 330;
+    const hideResetBar = w < 330;
+    const compactQuota = w < 270;
 
     return {
       rate: enabledRate && !hideRate,
@@ -1067,14 +1059,17 @@
     return { svg, fill };
   }
 
-  function createSvgRing(pct, level) {
-    const ratio = typeof pct === 'number' && Number.isFinite(pct) ? pct / 100 : 0;
-    return createHollowRingSvg({
-      svgClass: 'ring',
-      trackClass: 'ring-track',
-      fillClass: `ring-fill is-${level || 'normal'}`,
-      ratio,
-    }).svg;
+  function createContextMiniBar(pct, level, doc = root.document) {
+    const clamped = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+    const bar = doc.createElement('span');
+    bar.className = 'tl-ctx-bar';
+    bar.setAttribute('aria-hidden', 'true');
+    const fill = doc.createElement('span');
+    fill.className = `tl-ctx-fill is-${level || 'normal'}`;
+    // 低占用（>0%）保留最小可见填充宽度，避免空白轨道误判为 0%
+    fill.style.width = clamped > 0 ? `${Math.max(10, clamped).toFixed(1)}%` : '0%';
+    bar.appendChild(fill);
+    return bar;
   }
 
   function createQuotaResetRing(ratio) {
@@ -1164,6 +1159,9 @@
       align-items: center;
       gap: 3px;
     }
+    .tl-seg-tight {
+      gap: 0;
+    }
     .tl-dim {
       color: var(--tl-muted);
       font-weight: 400;
@@ -1201,21 +1199,36 @@
       font-weight: 600;
       pointer-events: none;
     }
-    .tl-dot-sm {
-      margin: 0 1.5px;
+    .tl-slash {
+      margin: 0 1px;
       color: var(--tl-dot);
+    }
+    .tl-slash-q {
+      margin: 0 2px;
     }
     .tl-muted {
       color: var(--tl-muted);
     }
     .is-warn { color: var(--tl-warn); font-weight: 600; }
     .is-critical { color: var(--tl-crit); font-weight: 650; }
-    .ring { width: 12px; height: 12px; flex-shrink: 0; }
-    .ring-track { fill: none; stroke: var(--tl-track); stroke-width: 2.1; }
-    .ring-fill { fill: none; stroke-width: 2.1; stroke-linecap: round; transition: stroke-dashoffset 0.25s ease; }
-    .ring-fill.is-normal { stroke: var(--tl-ok); }
-    .ring-fill.is-warn { stroke: var(--tl-warn); }
-    .ring-fill.is-critical { stroke: var(--tl-crit); }
+    .tl-ctx-bar {
+      display: inline-flex;
+      align-items: center;
+      width: 22px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--tl-track);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .tl-ctx-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .tl-ctx-fill.is-normal { background: var(--tl-ok); }
+    .tl-ctx-fill.is-warn { background: var(--tl-warn); }
+    .tl-ctx-fill.is-critical { background: var(--tl-crit); }
     .tl-popover {
       position: absolute;
       bottom: calc(100% + 8px);
@@ -1837,9 +1850,11 @@
 
       if (m && flags.rate && m.latestRate !== null) {
         const prefix = m.isEstimatedRate ? '~' : '';
+        const rateVal = `${prefix}${m.latestRate.toFixed(1)}`;
         const seg = el('span', 'tl-seg');
+        seg.title = `${dict.popRate}: ${rateVal} ${dict.rateUnit}`;
         seg.append(
-          el('span', 'tl-num', `${prefix}${m.latestRate.toFixed(1)}`),
+          el('span', 'tl-num', rateVal),
           el('span', 'tl-dim', dict.rateUnit),
         );
         segments.push(seg);
@@ -1848,21 +1863,23 @@
         const sessionText = m?.sessionText || null;
         const dailyText = u?.dailyText || null;
         if (sessionText && dailyText) {
-          const seg = el('span', 'tl-seg');
+          const seg = el('span', 'tl-seg tl-seg-tight');
+          seg.title = `${dict.popSessionTotal}: ${sessionText} · ${dict.popDailyTotal}: ${dailyText}`;
           seg.append(
-            el('span', 'tl-dim', dict.usagePrefix),
             el('span', 'tl-num', sessionText),
-            el('span', 'tl-dot-sm', '/'),
+            el('span', 'tl-slash', '/'),
             el('span', 'tl-num', dailyText),
           );
           segments.push(seg);
         } else if (dailyText) {
           const seg = el('span', 'tl-seg');
-          seg.append(el('span', 'tl-dim', dict.dailyPrefix), el('span', 'tl-num', dailyText));
+          seg.title = `${dict.popDailyTotal}: ${dailyText}`;
+          seg.appendChild(el('span', 'tl-num', dailyText));
           segments.push(seg);
         } else if (sessionText) {
           const seg = el('span', 'tl-seg');
-          seg.append(el('span', 'tl-dim', dict.usagePrefix), el('span', 'tl-num', sessionText));
+          seg.title = `${dict.popSessionTotal}: ${sessionText}`;
+          seg.appendChild(el('span', 'tl-num', sessionText));
           segments.push(seg);
         }
       }
@@ -1873,10 +1890,11 @@
           m.usedText && m.maxText
             ? `${dict.popCtx}: ${pctRounded}% (${m.usedText} / ${m.maxText})`
             : `${dict.popCtx}: ${pctRounded}%`;
-        if (!flags.compactQuota) {
-          seg.appendChild(el('span', 'tl-dim', dict.ctxPrefix));
+        seg.appendChild(createContextMiniBar(m.usedPercent, m.alertLevel, doc));
+        // 达到注意/预警阈值时点亮高亮百分比，平时仅以微进度条呈现保持零干扰
+        if (m.alertLevel === 'warn' || m.alertLevel === 'critical') {
+          seg.appendChild(el('span', `tl-num is-${m.alertLevel}`, `${pctRounded}%`));
         }
-        seg.appendChild(createSvgRing(m.usedPercent, m.alertLevel));
         segments.push(seg);
       }
       if (flags.quota && q?.available && Array.isArray(q.buckets) && q.buckets.length > 0) {
@@ -1902,16 +1920,16 @@
         if (q.buckets.length >= 2 && !flags.compactQuota) {
           const b0 = q.buckets[0];
           const b1 = q.buckets[1];
+          seg.className = 'tl-seg tl-seg-tight';
           seg.title = formatQuotaHoverTip([b0, b1], dict, nowMs);
           seg.append(
-            el('span', 'tl-dim', dict.quotaPrefix),
             buildQuotaItemNode(b0),
-            el('span', 'tl-dot-sm', '/'),
+            el('span', 'tl-slash tl-slash-q', '/'),
             buildQuotaItemNode(b1),
           );
           barResetTargets.push({ segEl: seg, buckets: [b0, b1], dict, bars: barList });
         } else {
-          // 极窄或单桶场景优先展示余量最低的桶
+          // 极窄或单桶场景优先展示余量最低的桶，保留窗口短标区分 5h 与周桶
           const picked = q.buckets.reduce((best, cur) => {
             const br = best.remainingPct ?? 100;
             const cr = cur.remainingPct ?? 100;

@@ -11,7 +11,7 @@
 ## 核心特性
 
 - **纯原生零侵入**：严格遵循 Antigravity Plugin + Sidecar 规范，不修改客户端 `app.asar`，核心辅助面板免疫版本升级破坏。
-- **可选输入框内嵌状态栏与新对话概览看板（Inline Views）**：当宿主携带 `--remote-debugging-port` 启动时，Sidecar 通过原生零依赖回环 CDP + `Runtime.addBinding` 受控桥接 + `Shadow DOM` 隔离，在主聊天输入框发送按钮左侧无边框展示实时 `tok/s`、当前会话累计 / 今日全量 Token、上下文环形进度与 `5h` / `weekly` 配额（含微时钟倒计时指示；悬停/点击展开详情卡片，支持直填 `/compact`、单向打开/切回面板与一键直达「内嵌状态栏」设置）；在空白新对话主画布非破坏式替换为 **New-Chat Overview Canvas**（同屏呈现全配额组矩阵、预选模型预期上限、`Watchdog` 状态与可下钻的 `日 / 周 / 月 / 年 / 全部` 用量趋势）；未开调试端口时静默降级为纯辅助面板模式。
+- **可选输入框内嵌状态栏与新对话概览看板（Inline Views）**：当宿主携带 `--remote-debugging-port` 启动时，Sidecar 通过原生零依赖回环 CDP + `Runtime.addBinding` 受控桥接 + `Shadow DOM` 隔离，在主聊天输入框发送按钮左侧无边框展示实时 `tok/s`、当前会话累计 / 今日全量 Token、上下文微进度条与 `5h` / `weekly` 配额（含微时钟倒计时指示；悬停/点击展开详情卡片，支持直填 `/compact`、单向打开/切回面板与一键直达「内嵌状态栏」设置）；在空白新对话主画布非破坏式替换为 **New-Chat Overview Canvas**（同屏呈现全配额组矩阵、预选模型预期上限、`Watchdog` 状态与可下钻的 `日 / 周 / 月 / 年 / 全部` 用量趋势）；未开调试端口时静默降级为纯辅助面板模式。
 - **零外部构建依赖**：后端基于原生 Node.js ESM（`node:http` / `node:fs` / `node:child_process`），前端基于原生 HTML5 + CSS Variables + SVG，自适应宿主亮/暗主题与 `< 360px` 窄侧边栏。
 - **双源采集与防 OOM 防护**：
   - **主通道（Live RPC）**：直连本机 Language Server Trajectory Connect RPC，按偏移量增量拉取并实时剥离大段文本字段，内存仅保留不超过 `16 MB` 的统计投影 LRU 缓存，绝不产生磁盘账本膨胀。
